@@ -187,4 +187,34 @@ SECTION_HELP_DOCS: dict[str, tuple[str, str]] = {
             """
         ),
     ),
+    "aristo_tab": (
+        "Aristo Stress Concentration Analysis (FEA)",
+        _wrap(
+            """
+            <h3>Aristo Stress Concentration Analysis</h3>
+            <ul>
+              <li><b>Pick Fixed &amp; Load Surfaces:</b> Launches the Bambu-style 3D Convex Hull facet picker (including 30&deg; curved slices) to assign <b>Fixed</b> (zero displacement) and <b>Load</b> (Compression, Tension, or Custom Vector for bending/shear) surfaces.</li>
+              <li><b>Fast (1x) vs. Robust (4x):</b> <b>Fast (1x)</b> coarsens the exported STL to ~60k faces for rapid (~5–15 s) stress-riser checks; <b>Robust (4x)</b> preserves up to ~240k faces at finer tet sizing for thin walls (much slower).</li>
+              <li><b>P<sub>99</sub> Normalized Scale [0, 1] &amp; K<sub>t</sub>:</b> Stress is normalized to the volume-weighted 99th percentile (<i>P<sub>99</sub></i>) so single-element corner spikes do not wash out the heatmap. <b>K<sub>t</sub></b> = <i>P<sub>99</sub> / &sigma;<sub>nom</sub></i> measures dimensionless stress concentration.</li>
+              <li><b>3D Stress Heatmap &amp; Live Cutaway:</b> Displays the full-part 3D lattice colored by <i>P<sub>99</sub></i>-normalized stress with a <code>[0, 1]</code> colorbar. Enable <b>Live Cutaway</b> on the toolbar to slice through the 3D model and inspect solid internal stress contours.</li>
+              <li><b>Linear-Elastic Scope:</b> Highlights relative stress concentrations under small-strain linear elasticity; it does not model nonlinear plasticity, buckling, or fracture.</li>
+            </ul>
+            """
+        ),
+    ),
+    "ai_assistant": (
+        "AI Lattice Assistant (Offline)",
+        _wrap(
+            """
+            <h3>AI Lattice Assistant</h3>
+            <p>Toggle the right-side <b>AI Assistant</b> drawer from the top toolbar to configure lattices conversationally or search Studio documentation.</p>
+            <ul>
+              <li><b>Local Offline Model:</b> Uses <code>Qwen2.5-3B-Instruct</code> (Q4_K_M) via <code>llama-server.exe</code> on 2 CPU threads (16 GB RAM friendly, zero cloud calls). Install once with <code>python scripts\\setup_edge_llm.py --install</code>.</li>
+              <li><b>Help Search Fallback:</b> Even without model weights installed, queries automatically search built-in Studio help and the user guide via BM25.</li>
+              <li><b>Confirm-First Generation:</b> As you describe geometry, TPMS family, wall thickness, or grading, parameters and the 3D live preview update immediately. Once ready, click <b>Generate Production Lattice Now</b> (or confirm in chat) to export.</li>
+              <li><b>Auto-Unload:</b> The local AI server automatically pauses and frees RAM/CPU whenever production generation or Aristo FEA starts.</li>
+            </ul>
+            """
+        ),
+    ),
 }

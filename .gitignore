@@ -10,10 +10,14 @@ venv/
 .venv_torch/
 *.egg-info/
 .eggs/
+dist/
+build/
+*.whl
 *.bak.py
 
 # Do not leave regenerable sprint media at repo root
 /*.stl
+/*.3mf
 /*.png
 /*.gif
 /*.obj
@@ -49,6 +53,7 @@ outputs/supercell_phase_reviews/
 outputs/test_stls/
 outputs/models/
 outputs/App outputs/
+outputs/dist/
 
 # Default: ignore all outputs/ binaries; exceptions follow
 outputs/**
@@ -108,4 +113,9 @@ benchmark_scipy_10it.log
 
 # Local-only workspace bundles (can exceed 100 MB)
 optimization/archives/*.zip
+
+# Local Edge AI Assistant binaries and GGUF weights (never commit)
+.edge_llm/
+*.gguf
+
 

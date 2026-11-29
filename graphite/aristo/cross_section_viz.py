@@ -19,7 +19,6 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
-import pyvista as pv
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import Normalize
 from matplotlib.path import Path as MplPath
@@ -54,6 +53,8 @@ DEFAULT_SOFT_BLUR_RADIUS_MM = 0.015
 
 
 def load_nodal_von_mises(vtu_path: Path) -> tuple[np.ndarray, np.ndarray]:
+    import pyvista as pv
+
     grid = pv.read(str(vtu_path))
     pts = np.asarray(grid.points, dtype=np.float64)
     if NODAL_VM_KEY not in grid.point_data:
@@ -66,6 +67,8 @@ def load_tet_von_mises(
     vtu_path: Path,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray | None]:
     """Load node coordinates, tet connectivity, element von Mises, and optional quality mask."""
+    import pyvista as pv
+
     grid = pv.read(str(vtu_path))
     nodes = np.asarray(grid.points, dtype=np.float64)
     if ELEMENT_VM_KEY not in grid.cell_data:
@@ -1158,3 +1161,377 @@ def plot_cross_section_comparison(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path, dpi=dpi, bbox_inches="tight", facecolor="white")
     plt.close(fig)
+
+
+# ===========================================================================
+# Phase 2B: Pure-NumPy Vectorized Real-Time 'element-slice-soft' Renderer
+# ===========================================================================
+
+_VOID_RGB = np.array([11, 17, 30], dtype=np.uint8)  # Midnight Slate #0b111e
+_TET_EDGE_I = np.array([0, 0, 0, 1, 1, 2], dtype=np.int64)
+_TET_EDGE_J = np.array([1, 2, 3, 2, 3, 3], dtype=np.int64)
+_LUT_CACHE: dict[str, np.ndarray] = {}
+
+
+def _get_colormap_lut(cmap_name: str = "turbo") -> np.ndarray:
+    """Return cached 256x3 uint8 RGB lookup table."""
+    key = cmap_name.strip().lower()
+    if key not in _LUT_CACHE:
+        cmap = plt.get_cmap(key)
+        xs = np.linspace(0.0, 1.0, 256, dtype=np.float64)
+        rgb = np.clip(np.round(cmap(xs)[:, :3] * 255.0), 0.0, 255.0).astype(np.uint8)
+        _LUT_CACHE[key] = rgb
+    return _LUT_CACHE[key]
+
+
+class AristoSliceImage:
+    """Output of ``render_aristo_slice_rgb_fast`` for Qt/PIL display."""
+
+    __slots__ = (
+        "rgb",
+        "axis",
+        "slice_coord_mm",
+        "u_min_mm",
+        "u_max_mm",
+        "v_min_mm",
+        "v_max_mm",
+        "u_label",
+        "v_label",
+        "cut_tet_count",
+        "elapsed_ms",
+        "solid_fraction_2d",
+    )
+
+    def __init__(
+        self,
+        *,
+        rgb: np.ndarray,
+        axis: str,
+        slice_coord_mm: float,
+        u_min_mm: float,
+        u_max_mm: float,
+        v_min_mm: float,
+        v_max_mm: float,
+        u_label: str,
+        v_label: str,
+        cut_tet_count: int,
+        elapsed_ms: float,
+        solid_fraction_2d: float,
+    ) -> None:
+        self.rgb = rgb
+        self.axis = axis
+        self.slice_coord_mm = slice_coord_mm
+        self.u_min_mm = u_min_mm
+        self.u_max_mm = u_max_mm
+        self.v_min_mm = v_min_mm
+        self.v_max_mm = v_max_mm
+        self.u_label = u_label
+        self.v_label = v_label
+        self.cut_tet_count = cut_tet_count
+        self.elapsed_ms = elapsed_ms
+        self.solid_fraction_2d = solid_fraction_2d
+
+
+class AristoSliceIndex:
+    """Pre-indexed tet bounds for sub-40 ms slider scrubbing across X/Y/Z slices."""
+
+    def __init__(
+        self,
+        nodes: np.ndarray,
+        elements: np.ndarray,
+        element_vm_norm: np.ndarray,
+        quality_mask: np.ndarray | None = None,
+    ) -> None:
+        self.nodes = np.asarray(nodes, dtype=np.float64)
+        self.elements = np.asarray(elements, dtype=np.int64)
+        self.element_vm_norm = np.clip(np.asarray(element_vm_norm, dtype=np.float64), 0.0, 1.0)
+        if quality_mask is not None:
+            q = np.asarray(quality_mask, dtype=bool)
+            self.elements = self.elements[q]
+            self.element_vm_norm = self.element_vm_norm[q]
+
+        if self.elements.size == 0:
+            self.tet_min = np.empty((0, 3), dtype=np.float64)
+            self.tet_max = np.empty((0, 3), dtype=np.float64)
+            self.bounds_min = np.zeros(3, dtype=np.float64)
+            self.bounds_max = np.ones(3, dtype=np.float64)
+        else:
+            tet_pts = self.nodes[self.elements]
+            self.tet_min = tet_pts.min(axis=1)
+            self.tet_max = tet_pts.max(axis=1)
+            self.bounds_min = self.nodes.min(axis=0)
+            self.bounds_max = self.nodes.max(axis=0)
+
+
+def _rasterize_triangles_vectorized(
+    tri_uv: np.ndarray,
+    tri_val: np.ndarray,
+    *,
+    u0: float,
+    u1: float,
+    v0: float,
+    v1: float,
+    width: int,
+    height: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rasterize (N, 3, 2) 2D triangles onto a (height, width) grid without Python loops."""
+    accum_sum = np.zeros((height, width), dtype=np.float64)
+    accum_cnt = np.zeros((height, width), dtype=np.int32)
+    if tri_uv.shape[0] == 0:
+        return accum_sum, accum_cnt
+
+    du = max(u1 - u0, 1e-12)
+    dv = max(v1 - v0, 1e-12)
+    px_x = (tri_uv[:, :, 0] - u0) / du * (width - 1)
+    px_y = (tri_uv[:, :, 1] - v0) / dv * (height - 1)
+
+    ix0 = np.clip(np.floor(px_x.min(axis=1)).astype(np.int64), 0, width - 1)
+    ix1 = np.clip(np.ceil(px_x.max(axis=1)).astype(np.int64), 0, width - 1)
+    iy0 = np.clip(np.floor(px_y.min(axis=1)).astype(np.int64), 0, height - 1)
+    iy1 = np.clip(np.ceil(px_y.max(axis=1)).astype(np.int64), 0, height - 1)
+
+    w_box = np.maximum(ix1 - ix0 + 1, 1)
+    h_box = np.maximum(iy1 - iy0 + 1, 1)
+    counts = w_box * h_box
+    total_px = int(counts.sum())
+    if total_px <= 0:
+        return accum_sum, accum_cnt
+
+    # Guard against degenerate huge bounding boxes
+    if total_px > 4_000_000:
+        return accum_sum, accum_cnt
+
+    tri_rep = np.repeat(np.arange(tri_uv.shape[0], dtype=np.int64), counts)
+    offsets = np.cumsum(counts) - counts
+    local_idx = np.arange(total_px, dtype=np.int64) - np.repeat(offsets, counts)
+    w_rep = np.repeat(w_box, counts)
+    gx = np.repeat(ix0, counts) + (local_idx % w_rep)
+    gy = np.repeat(iy0, counts) + (local_idx // w_rep)
+
+    x0 = px_x[tri_rep, 0]
+    y0 = px_y[tri_rep, 0]
+    x1 = px_x[tri_rep, 1]
+    y1 = px_y[tri_rep, 1]
+    x2 = px_x[tri_rep, 2]
+    y2 = px_y[tri_rep, 2]
+
+    gx_f = gx.astype(np.float64)
+    gy_f = gy.astype(np.float64)
+    e0 = (x1 - x0) * (gy_f - y0) - (y1 - y0) * (gx_f - x0)
+    e1 = (x2 - x1) * (gy_f - y1) - (y2 - y1) * (gx_f - x1)
+    e2 = (x0 - x2) * (gy_f - y2) - (y0 - y2) * (gx_f - x2)
+
+    # Tolerance scales with edge length to seal sub-pixel shared-edge seams
+    eps = 1e-4
+    inside = ((e0 >= -eps) & (e1 >= -eps) & (e2 >= -eps)) | (
+        (e0 <= eps) & (e1 <= eps) & (e2 <= eps)
+    )
+    if not np.any(inside):
+        return accum_sum, accum_cnt
+
+    # Flip row index so +V points upward in image space
+    img_row = (height - 1) - gy[inside]
+    img_col = gx[inside]
+    vals = tri_val[tri_rep[inside]]
+
+    np.add.at(accum_sum, (img_row, img_col), vals)
+    np.add.at(accum_cnt, (img_row, img_col), 1)
+    return accum_sum, accum_cnt
+
+
+def render_aristo_slice_rgb_fast(
+    nodes: np.ndarray,
+    elements: np.ndarray,
+    element_vm_norm: np.ndarray,
+    *,
+    quality_mask: np.ndarray | None = None,
+    axis: str = "Y",
+    slice_pos_pct: float = 50.0,
+    max_pixels: int = 360,
+    blur_radius_mm: float = DEFAULT_SOFT_BLUR_RADIUS_MM,
+    colormap: str = "turbo",
+    slice_index: AristoSliceIndex | None = None,
+) -> AristoSliceImage:
+    """
+    Pure-NumPy vectorized ``element-slice-soft`` renderer for real-time 2D stress scrubbing.
+
+    Filters cut tets via precomputed min/max bounds, computes exact ``(K_cut, 6)``
+    edge-plane crossings, orders 3/4-gon vertices by ``arctan2`` (zero ``ConvexHull``),
+    rasterizes onto a 2D pixel grid, applies 1-px gap fill + masked Gaussian blur,
+    and returns an RGB image on a Midnight-Slate (``#0b111e``) void background.
+    """
+    import time
+    from scipy.ndimage import binary_closing
+
+    t0 = time.perf_counter()
+    ax_key = axis.strip().upper()
+    if ax_key == "X":
+        slice_axis, u_axis, v_axis = 0, 1, 2
+        u_lbl, v_lbl = "Y (mm)", "Z (mm)"
+    elif ax_key == "Y":
+        slice_axis, u_axis, v_axis = 1, 0, 2
+        u_lbl, v_lbl = "X (mm)", "Z (mm)"
+    elif ax_key == "Z":
+        slice_axis, u_axis, v_axis = 2, 0, 1
+        u_lbl, v_lbl = "X (mm)", "Y (mm)"
+    else:
+        raise ValueError(f"axis must be 'X', 'Y', or 'Z'; got {axis!r}.")
+
+    idx = slice_index or AristoSliceIndex(nodes, elements, element_vm_norm, quality_mask)
+    b0, b1 = idx.bounds_min, idx.bounds_max
+    u0, u1 = float(b0[u_axis]), float(b1[u_axis])
+    v0, v1 = float(b0[v_axis]), float(b1[v_axis])
+    span_u = max(u1 - u0, 1e-6)
+    span_v = max(v1 - v0, 1e-6)
+    if span_u >= span_v:
+        width = int(max_pixels)
+        height = max(32, int(round(max_pixels * (span_v / span_u))))
+    else:
+        height = int(max_pixels)
+        width = max(32, int(round(max_pixels * (span_u / span_v))))
+
+    s_lo = float(b0[slice_axis])
+    s_hi = float(b1[slice_axis])
+    frac = float(np.clip(slice_pos_pct, 0.0, 100.0)) / 100.0
+    slice_coord = s_lo + frac * (s_hi - s_lo)
+    # Nudge slightly off exact nodal planes so (s >= 0) vs (s < 0) never degenerates
+    slice_eval = slice_coord + 1.37e-6 * max(s_hi - s_lo, 1.0)
+
+    if idx.elements.shape[0] == 0:
+        rgb_empty = np.broadcast_to(_VOID_RGB, (height, width, 3)).copy()
+        return AristoSliceImage(
+            rgb=rgb_empty,
+            axis=ax_key,
+            slice_coord_mm=slice_coord,
+            u_min_mm=u0,
+            u_max_mm=u1,
+            v_min_mm=v0,
+            v_max_mm=v1,
+            u_label=u_lbl,
+            v_label=v_lbl,
+            cut_tet_count=0,
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            solid_fraction_2d=0.0,
+        )
+
+    cut_mask = (idx.tet_min[:, slice_axis] <= slice_eval) & (idx.tet_max[:, slice_axis] >= slice_eval)
+    cut_ids = np.flatnonzero(cut_mask)
+    if cut_ids.size == 0:
+        rgb_empty = np.broadcast_to(_VOID_RGB, (height, width, 3)).copy()
+        return AristoSliceImage(
+            rgb=rgb_empty,
+            axis=ax_key,
+            slice_coord_mm=slice_coord,
+            u_min_mm=u0,
+            u_max_mm=u1,
+            v_min_mm=v0,
+            v_max_mm=v1,
+            u_label=u_lbl,
+            v_label=v_lbl,
+            cut_tet_count=0,
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            solid_fraction_2d=0.0,
+        )
+
+    verts = idx.nodes[idx.elements[cut_ids]]  # (K, 4, 3)
+    s = verts[:, :, slice_axis] - slice_eval  # (K, 4)
+    si = s[:, _TET_EDGE_I]
+    sj = s[:, _TET_EDGE_J]
+    cross = (si >= 0.0) != (sj >= 0.0)  # (K, 6)
+    cnt = cross.sum(axis=1)
+    valid = cnt >= 3
+    if not np.any(valid):
+        rgb_empty = np.broadcast_to(_VOID_RGB, (height, width, 3)).copy()
+        return AristoSliceImage(
+            rgb=rgb_empty,
+            axis=ax_key,
+            slice_coord_mm=slice_coord,
+            u_min_mm=u0,
+            u_max_mm=u1,
+            v_min_mm=v0,
+            v_max_mm=v1,
+            u_label=u_lbl,
+            v_label=v_lbl,
+            cut_tet_count=0,
+            elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+            solid_fraction_2d=0.0,
+        )
+
+    verts = verts[valid]
+    cross = cross[valid]
+    si = si[valid]
+    sj = sj[valid]
+    cnt = cnt[valid]
+    cut_vals = idx.element_vm_norm[cut_ids[valid]]
+
+    denom = sj - si
+    t_edge = np.where(cross, -si / np.where(np.abs(denom) > 1e-15, denom, 1.0), 0.0)
+    vi_u = verts[:, _TET_EDGE_I, u_axis]
+    vj_u = verts[:, _TET_EDGE_J, u_axis]
+    vi_v = verts[:, _TET_EDGE_I, v_axis]
+    vj_v = verts[:, _TET_EDGE_J, v_axis]
+
+    pts_u = vi_u + t_edge * (vj_u - vi_u)
+    pts_v = vi_v + t_edge * (vj_v - vi_v)
+
+    cu = (pts_u * cross).sum(axis=1) / cnt
+    cv = (pts_v * cross).sum(axis=1) / cnt
+    angles = np.where(cross, np.arctan2(pts_v - cv[:, None], pts_u - cu[:, None]), 99.0)
+    order = np.argsort(angles, axis=1)
+
+    row_idx = np.arange(verts.shape[0])[:, None]
+    ord_u = pts_u[row_idx, order]
+    ord_v = pts_v[row_idx, order]
+
+    tri1_uv = np.stack([ord_u[:, :3], ord_v[:, :3]], axis=2)  # (K, 3, 2)
+    is_quad = cnt == 4
+    if np.any(is_quad):
+        q_idx = np.flatnonzero(is_quad)
+        tri2_u = ord_u[q_idx][:, [0, 2, 3]]
+        tri2_v = ord_v[q_idx][:, [0, 2, 3]]
+        tri2_uv = np.stack([tri2_u, tri2_v], axis=2)
+        all_tri_uv = np.concatenate([tri1_uv, tri2_uv], axis=0)
+        all_tri_val = np.concatenate([cut_vals, cut_vals[q_idx]], axis=0)
+    else:
+        all_tri_uv = tri1_uv
+        all_tri_val = cut_vals
+
+    accum_sum, accum_cnt = _rasterize_triangles_vectorized(
+        all_tri_uv, all_tri_val, u0=u0, u1=u1, v0=v0, v1=v1, width=width, height=height
+    )
+
+    solid_raw = accum_cnt > 0
+    field = np.where(solid_raw, accum_sum / np.maximum(accum_cnt, 1), 0.0)
+    solid_closed = binary_closing(solid_raw, structure=np.ones((3, 3), dtype=bool), iterations=1)
+
+    pixel_pitch = span_u / max(width - 1, 1)
+    sigma_px = float(blur_radius_mm) / max(pixel_pitch, 1e-9)
+    if sigma_px > 0.05:
+        num = gaussian_filter(field, sigma=sigma_px, mode="nearest")
+        den = gaussian_filter(solid_raw.astype(np.float64), sigma=sigma_px, mode="nearest")
+        valid_px = solid_closed & (den > 1e-6)
+        soft_field = np.where(valid_px, np.clip(num / np.maximum(den, 1e-12), 0.0, 1.0), 0.0)
+    else:
+        valid_px = solid_raw
+        soft_field = np.clip(field, 0.0, 1.0)
+
+    lut = _get_colormap_lut(colormap)
+    rgb = np.broadcast_to(_VOID_RGB, (height, width, 3)).copy()
+    if np.any(valid_px):
+        lut_idx = np.clip(np.round(soft_field[valid_px] * 255.0), 0.0, 255.0).astype(np.int64)
+        rgb[valid_px] = lut[lut_idx]
+
+    return AristoSliceImage(
+        rgb=rgb,
+        axis=ax_key,
+        slice_coord_mm=slice_coord,
+        u_min_mm=u0,
+        u_max_mm=u1,
+        v_min_mm=v0,
+        v_max_mm=v1,
+        u_label=u_lbl,
+        v_label=v_lbl,
+        cut_tet_count=int(verts.shape[0]),
+        elapsed_ms=(time.perf_counter() - t0) * 1000.0,
+        solid_fraction_2d=float(np.mean(valid_px)),
+    )

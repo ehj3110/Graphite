@@ -29,29 +29,29 @@ from graphite.implicit.calibration import (
     sample_abs_tpms_phase_distribution,
     tau_from_solid_fraction_quantile,
 )
-from graphite.implicit.chirped import generate_chirped_lattice
 from graphite.implicit.conformal import generate_conformal_lattice
 from graphite.implicit.density_control import (
     period_mm_from_sizing,
     tau_from_wall_thickness_mm,
 )
-from graphite.implicit.field_driven import (
+from graphite.implicit.grading import (
     build_integrated_phase_coordinates,
+    generate_chirped_lattice,
     generate_field_driven_lattice,
+    generate_graded_lattice,
     interpolate_profile,
 )
-from graphite.implicit.graded import generate_graded_lattice
 from graphite.implicit.meshing_backends import extract_isosurface
 from graphite.implicit.micropillars import MicropillarConfig, generate_micropillars
-from graphite.implicit.piecewise_bands import (
+from graphite.implicit.piecewise import (
     cumulative_phase_w_from_l_profile,
+    generate_uniform_woodpile,
     splitp_piecewise_box_single_pass,
     splitp_piecewise_cylinder_single_pass,
 )
 from graphite.implicit.pore_metrics import compute_max_inscribed_sphere_pore_size
 from graphite.implicit.surface_textures import SurfaceTextureConfig, apply_surface_texture
 from graphite.implicit.tpms_parameter_lut import lookup_tpms_parameters
-from graphite.implicit.uniform_woodpile import generate_uniform_woodpile
 from graphite.implicit.woodpile_input import WoodpileLatticeSpec, build_piecewise_woodpile_mesh
 from graphite.io.lattice_manifest import (
     build_implicit_output_basename,
@@ -383,6 +383,20 @@ def _effective_driver_set(state: "ImplicitStudioState") -> set[str]:
     return {d1, d2}
 
 
+def _default_aristo_bc() -> dict[str, Any]:
+    return {
+        "mode": "convex_hull",
+        "fixed_facet_ids": [],
+        "load_facet_ids": [],
+        "load_mode": "compression",
+        "load_vector": [0.0, 0.0, -1.0],
+        "hull_angle_deg": 2.0,
+        "curved_slice_deg": 30.0,
+        "min_area_fraction": 0.015,
+        "seed_angle_deg": 3.0,
+    }
+
+
 @dataclass
 class ImplicitStudioState:
     """Full serializable configuration for Graphite Implicit Studio."""
@@ -468,6 +482,9 @@ class ImplicitStudioState:
     run_post_mis_check: bool = False
     custom_output_name: str = ""
 
+    # Post-Generation Simulation Boundary Conditions
+    aristo_bc: dict[str, Any] = field(default_factory=_default_aristo_bc)
+
     def to_recipe_dict(self) -> dict[str, Any]:
         """Serialize state into a JSON-compatible recipe dictionary."""
         data = asdict(self)
@@ -487,6 +504,11 @@ class ImplicitStudioState:
                 val = data[key]
                 if isinstance(default_val, list):
                     valid[key] = list(val) if isinstance(val, (list, tuple)) else default_val
+                elif isinstance(default_val, dict):
+                    merged = dict(default_val)
+                    if isinstance(val, dict):
+                        merged.update(val)
+                    valid[key] = merged
                 else:
                     valid[key] = val
         if valid.get("preview_mode") == "3D Flying Edges (Fine)":

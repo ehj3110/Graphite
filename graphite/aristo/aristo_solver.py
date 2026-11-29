@@ -34,7 +34,7 @@ import os
 import tempfile
 import time
 import warnings
-from typing import NamedTuple
+from typing import NamedTuple, Sequence
 
 import numpy as np
 import trimesh
@@ -43,7 +43,7 @@ from graphite.aristo.aristo_config import AristoConfig
 from graphite.aristo.linear_solver import resolve_linear_solver_key, sparse_direct_solve
 from graphite.aristo.stiffness_assembly import (
     apply_dirichlet_bcs,
-    assemble_global_K,
+    assemble_global_K_with_grads,
     compute_element_stresses,
 )
 from graphite.aristo.boundary_detection import (
@@ -134,6 +134,11 @@ class AristoResult(NamedTuple):
     von_mises_nodal_raw: np.ndarray
     von_mises_nodal_norm: np.ndarray
     stress_field_mode: str
+    p99_von_mises_raw: float = 0.0
+    von_mises_p99_norm: np.ndarray | None = None
+    von_mises_nodal_p99_norm: np.ndarray | None = None
+    stress_concentration_kt: float = 1.0
+    nominal_pressure_mpa: float = 1.0
 
 
 def _detect_bc_masks(
@@ -185,10 +190,60 @@ def _detect_bc_masks(
 # ===========================================================================
 
 
+def simplify_stl_for_fea(
+    mesh: trimesh.Trimesh,
+    *,
+    target_max_faces: int = 90_000,
+    max_tol_mm: float = 0.04,
+) -> trimesh.Trimesh:
+    """
+    Coarsen dense Marching-Cubes / STL skins via ``manifold3d.Manifold.simplify``
+    while preserving 2-manifold watertightness and flat CAD caps.
+    """
+    if len(mesh.faces) <= int(target_max_faces):
+        return mesh
+    try:
+        import manifold3d
+
+        man = manifold3d.Manifold(
+            manifold3d.Mesh(
+                vert_properties=np.asarray(mesh.vertices, dtype=np.float32),
+                tri_verts=np.asarray(mesh.faces, dtype=np.uint32),
+            )
+        )
+        tols = sorted({0.005, 0.015, float(max_tol_mm)})
+        best_mesh = mesh
+        for tol in tols:
+            if tol <= 0.0:
+                continue
+            cand_m = man.simplify(float(tol))
+            if cand_m.status() != manifold3d.Error.NoError:
+                continue
+            raw = cand_m.to_mesh()
+            if len(raw.tri_verts) == 0:
+                continue
+            cand_tm = trimesh.Trimesh(
+                vertices=np.asarray(raw.vert_properties[:, :3], dtype=np.float64),
+                faces=np.asarray(raw.tri_verts, dtype=np.int64),
+                process=False,
+            )
+            if cand_tm.is_watertight:
+                best_mesh = cand_tm
+                if len(best_mesh.faces) <= int(target_max_faces):
+                    break
+        return best_mesh
+    except Exception:
+        return mesh
+
+
 def run_aristo(
     mesh: trimesh.Trimesh,
     config: AristoConfig,
     pass_label: str = "pre_lattice",
+    *,
+    fixed_surface_mask: np.ndarray | None = None,
+    load_surface_mask: np.ndarray | None = None,
+    cad_bc_selection: tuple[trimesh.Trimesh, np.ndarray, Sequence[int], Sequence[int]] | None = None,
 ) -> AristoResult:
     """
     Run a complete Aristo FEA analysis on a solid trimesh boundary.
@@ -265,7 +320,26 @@ def run_aristo(
         d_hat = load_dir / load_dir_norm
 
         bc_load_meta: dict = {}
-        if config.fixed_face_ids or config.load_face_ids:
+        if fixed_surface_mask is not None and load_surface_mask is not None:
+            fixed_face_mask = np.asarray(fixed_surface_mask, dtype=bool)
+            load_face_mask = np.asarray(load_surface_mask, dtype=bool)
+        elif cad_bc_selection is not None:
+            from graphite.geometry.surface_picking import map_cad_facets_to_lattice_faces
+
+            pick_mesh, face_to_facet, fixed_fids, load_fids = cad_bc_selection
+            if fixed_fids:
+                fixed_face_mask, _ = map_cad_facets_to_lattice_faces(
+                    pick_mesh, face_to_facet, fixed_fids, fea_nodes, surface_faces
+                )
+            else:
+                fixed_face_mask, _, _ = _detect_bc_masks(fea_nodes, surface_faces, d_hat, config)
+            if load_fids:
+                load_face_mask, _ = map_cad_facets_to_lattice_faces(
+                    pick_mesh, face_to_facet, load_fids, fea_nodes, surface_faces
+                )
+            else:
+                _, load_face_mask, bc_load_meta = _detect_bc_masks(fea_nodes, surface_faces, d_hat, config)
+        elif config.fixed_face_ids or config.load_face_ids:
             fea_surface_ids = map_surfaces_to_fea(mesh, fea_nodes, surface_faces)
 
             fixed_face_mask = np.zeros(surface_faces.shape[0], dtype=bool)
@@ -333,10 +407,10 @@ def run_aristo(
     )
 
     # ------------------------------------------------------------------
-    # 3. Assemble global stiffness matrix K
+    # 3. Assemble global stiffness matrix K (and cache dN_phys + volumes)
     # ------------------------------------------------------------------
     with aristo_stage("stiffness_assembly"):
-        K, _volumes = assemble_global_K(
+        K, elem_vols, dN_phys = assemble_global_K_with_grads(
             fea_nodes, fea_elements, config.youngs_modulus, config.poisson_ratio
         )
     aristo_log(f"K assembled: {K.shape[0]:,} DOF, nnz={K.nnz:,}")
@@ -394,14 +468,18 @@ def run_aristo(
     # ------------------------------------------------------------------
     with aristo_stage("element_stresses"):
         vm_raw = compute_element_stresses(
-            fea_nodes, fea_elements, u_full, config.youngs_modulus, config.poisson_ratio
+            fea_nodes,
+            fea_elements,
+            u_full,
+            config.youngs_modulus,
+            config.poisson_ratio,
+            dN_phys=dN_phys,
         )
 
     # ------------------------------------------------------------------
     # 8. Mesh quality gate + stress post-processing (Phase 0/1)
     # ------------------------------------------------------------------
     with aristo_stage("stress_postprocess"):
-        elem_vols = element_volumes(fea_nodes, fea_elements)
         quality_mask, _, _, _ = build_quality_mask(fea_nodes, fea_elements, config)
     n_poor = int(np.sum(~quality_mask))
     if n_poor:
@@ -462,6 +540,11 @@ def run_aristo(
         von_mises_nodal_raw=stress["von_mises_nodal_raw"],
         von_mises_nodal_norm=stress["von_mises_nodal_norm"],
         stress_field_mode=str(stress["stress_field_mode"]),
+        p99_von_mises_raw=float(stress.get("p99_von_mises_raw", 0.0)),
+        von_mises_p99_norm=stress.get("von_mises_p99_norm"),
+        von_mises_nodal_p99_norm=stress.get("von_mises_nodal_p99_norm"),
+        stress_concentration_kt=float(stress.get("stress_concentration_kt", 1.0)),
+        nominal_pressure_mpa=float(stress.get("nominal_pressure_mpa", config.load_magnitude)),
     )
 
 
@@ -750,15 +833,10 @@ def _retain_largest_connected_component(
     if elements.size == 0 or n == 0:
         return nodes, elements, surface_faces
 
-    rows: list[int] = []
-    cols: list[int] = []
-    for tet in elements:
-        for i in range(4):
-            for j in range(i + 1, 4):
-                a, b = int(tet[i]), int(tet[j])
-                rows.extend((a, b))
-                cols.extend((b, a))
-    adj = csr_matrix((np.ones(len(rows)), (rows, cols)), shape=(n, n))
+    pairs = elements[:, [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]]].reshape(-1, 2)
+    rows = np.concatenate([pairs[:, 0], pairs[:, 1]])
+    cols = np.concatenate([pairs[:, 1], pairs[:, 0]])
+    adj = csr_matrix((np.ones(len(rows), dtype=np.int8), (rows, cols)), shape=(n, n))
     n_comp, labels = connected_components(adj, directed=False)
     if n_comp <= 1:
         return nodes, elements, surface_faces
@@ -847,13 +925,15 @@ def _generate_fea_mesh_single_surface(
     produces empty patches or PLC errors.
     """
     import gmsh
+    import threading
 
     gmsh_initialized = False
     h = float(fea_mesh_resolution) * float(h_scale)
     try:
-        gmsh.initialize()
+        gmsh.initialize(interruptible=(threading.current_thread() is threading.main_thread()))
         gmsh_initialized = True
         gmsh.option.setNumber("General.Terminal", 0 if silent else 1)
+        gmsh.option.setNumber("General.NumThreads", max(os.cpu_count() or 4, 1))
         gmsh.model.add("aristo_fea_single_surface")
 
         tol_env = os.environ.get("ARISTO_GMSH_GEOMETRY_TOLERANCE", "").strip()
@@ -1063,6 +1143,10 @@ def _generate_fea_mesh(
         config=config,
         input_stl_path=input_stl,
     )
+    if config.fea_max_surface_faces is not None and len(mesh_work.faces) > int(config.fea_max_surface_faces):
+        mesh_work = simplify_stl_for_fea(
+            mesh_work, target_max_faces=int(config.fea_max_surface_faces)
+        )
 
     if config.fea_quality_mode == "thorough":
         return _generate_fea_mesh_thorough(mesh_work, config)
@@ -1385,35 +1469,37 @@ def _build_force_vector(
     areas = np.linalg.norm(cross_prod, axis=1) / 2.0
     centroids = np.mean(verts, axis=1)
 
-    # Apply normal filtering for half-surface loads
-    mask_to_apply = np.ones(len(loaded_faces), dtype=bool)
+    # Apply normal filtering / per-face normal traction
+    norms = cross_prod / (np.linalg.norm(cross_prod, axis=1)[:, np.newaxis] + 1e-12)
     act_cents = []
-    if load_mode != "full":
-        # Unit outward normal (assuming CCW faces from internal mesh)
-        norms = cross_prod / (np.linalg.norm(cross_prod, axis=1)[:, np.newaxis] + 1e-12)
-        # Pulling DOWN (-Z) on a hole: Interior normals point inward.
-        # If pin pulls DOWN, bottom faces have normal with -Z component.
-        # dot(norm, load_dir) > 0 means same direction.
+    if load_mode in ("normal_compression", "normal_tension"):
+        sign = -1.0 if load_mode == "normal_compression" else 1.0
+        face_dirs = sign * norms
+        act_cents = list(centroids)
+    elif load_mode != "full":
         cos_theta = np.sum(norms * load_direction, axis=1)
-        
         if load_mode == "tension_half":
             mask_to_apply = cos_theta > 0
         elif load_mode == "compression_half":
             mask_to_apply = cos_theta < 0
-        
+        else:
+            mask_to_apply = np.ones(len(loaded_faces), dtype=bool)
+
         loaded_faces = loaded_faces[mask_to_apply]
         areas = areas[mask_to_apply]
+        face_dirs = np.broadcast_to(load_direction, (len(loaded_faces), 3))
         for idx, val in enumerate(mask_to_apply):
             if val:
                 act_cents.append(centroids[idx])
     else:
         act_cents = list(centroids)
-        
+        face_dirs = np.broadcast_to(load_direction, (len(loaded_faces), 3))
+
     if len(loaded_faces) == 0:
         return F, np.zeros((0, 3)), np.zeros(0, dtype=np.int64)
 
     # Force per node per face: pressure × area / 3 × direction
-    f_per_node = (load_magnitude * areas / 3.0)[:, np.newaxis] * load_direction
+    f_per_node = (load_magnitude * areas / 3.0)[:, np.newaxis] * face_dirs
 
     # Scatter to global F
     for local_i in range(3):

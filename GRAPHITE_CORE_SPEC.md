@@ -640,7 +640,7 @@ class ExportResult:
 ```
 
 #### `RVEGridConfig`, `EngineeringConstants` & `HomogenizationResult`
-*Module:* [`graphite.fea.homogenization`](graphite/fea/homogenization.py)
+*Module:* [`graphite.aristo.homogenization`](graphite/aristo/homogenization.py)
 ```python
 @dataclass(frozen=True)
 class RVEGridConfig:
@@ -682,7 +682,7 @@ class HomogenizationResult:
 ```
 
 #### `SurrogateCalibrationPoint` & `MaterialTensorSurrogate`
-*Module:* [`graphite.fea.surrogate`](graphite/fea/surrogate.py)
+*Module:* [`graphite.aristo.surrogate`](graphite/aristo/surrogate.py)
 ```python
 @dataclass
 class SurrogateCalibrationPoint:
@@ -707,7 +707,7 @@ class MaterialTensorSurrogate:
 ```
 
 #### `MacroMesh` & `TwoScaleFEAResult`
-*Module:* [`graphite.fea.aristo_bridge`](graphite/fea/aristo_bridge.py)
+*Module:* [`graphite.aristo.aristo_bridge`](graphite/aristo/aristo_bridge.py)
 ```python
 @dataclass
 class MacroMesh:
@@ -734,7 +734,7 @@ class TwoScaleFEAResult:
     grading_values: np.ndarray    # shape: (M,), dtype: float64
 
 #### `StressAdaptationConfig`, `OptimizationIterationRecord` & `TwoScaleOptimizationResult`
-*Module:* [`graphite.fea.stress_adaptation`](graphite/fea/stress_adaptation.py)
+*Module:* [`graphite.aristo.stress_adaptation`](graphite/aristo/stress_adaptation.py)
 ```python
 @dataclass
 class StressAdaptationConfig:
@@ -807,7 +807,7 @@ Canonical Hex Builder Functions in [`graphite.explicit.hex_rules`](graphite/expl
 - `apply_hex_octet_truss(coords: np.ndarray) -> tuple[np.ndarray, np.ndarray]`  
   *Returns:* 14 nodes (8 corners + 6 face centers), 36 struts.
 - `apply_hex_cross(coords: np.ndarray) -> tuple[np.ndarray, np.ndarray]`  
-  *Returns:* 14 nodes (8 corners + 6 face centers), 36 struts (24 face diagonal spokes + 12 perimeter struts).
+  *Returns:* 14 nodes (8 corners + 6 face centers), 24 struts (24 face diagonal spokes, no C-C perimeter struts).
 - `apply_hex_dual(coords: np.ndarray) -> tuple[np.ndarray, np.ndarray]`  
   *Returns:* 1 node (centroid), 0 local struts (struts formed globally between adjacent centroids).
 - `apply_hex_face_dual(coords: np.ndarray) -> tuple[np.ndarray, np.ndarray]`  
@@ -816,6 +816,8 @@ Canonical Hex Builder Functions in [`graphite.explicit.hex_rules`](graphite/expl
   *Returns:* 24 nodes, 36 struts mapped into hex brick via trilinear interpolation.
 - `apply_hex_tesseract(coords: np.ndarray) -> tuple[np.ndarray, np.ndarray]`  
   *Returns:* 16 nodes, 32 struts mapped into hex brick via trilinear interpolation.
+- `apply_hex_fluo(coords: np.ndarray) -> tuple[np.ndarray, np.ndarray]`  
+  *Returns:* 16 nodes (8 outer corners + 8 inner cube corners at +/- L/4), 20 struts (12 inner cube struts + 8 radial struts).
 
 ### 3.2 Tetrahedral Topology Builders
 
@@ -1127,7 +1129,7 @@ def compute_mean_curvature(mesh: trimesh.Trimesh) -> np.ndarray:
 ```
 
 ### 3.6 Micro-Scale Voxel RVE Homogenization & Mechanics Routines
-*Module:* [`graphite.fea.homogenization`](graphite/fea/homogenization.py)
+*Module:* [`graphite.aristo.homogenization`](graphite/aristo/homogenization.py)
 ```python
 def build_voxel_c3d8_stiffness(
     hx: float, hy: float, hz: float, E: float, nu: float
@@ -1158,7 +1160,7 @@ def homogenize_strut_cell(
 ```
 
 ### 3.7 Parameter Sweep & Constitutive Tensor Surrogate Modeling
-*Module:* [`graphite.fea.surrogate`](graphite/fea/surrogate.py)
+*Module:* [`graphite.aristo.surrogate`](graphite/aristo/surrogate.py)
 ```python
 def build_tpms_homogenization_surrogate(
     lattice_type: str = "Gyroid",
@@ -1181,7 +1183,7 @@ def build_strut_homogenization_surrogate(
 ```
 
 ### 3.8 Two-Scale Continuum Macro-FEA Bridge (Aristo Integration)
-*Module:* [`graphite.fea.aristo_bridge`](graphite/fea/aristo_bridge.py)
+*Module:* [`graphite.aristo.aristo_bridge`](graphite/aristo/aristo_bridge.py)
 ```python
 def create_box_continuum_mesh(
     bounds: tuple[tuple[float, float, float], tuple[float, float, float]] = (
@@ -1239,7 +1241,7 @@ def export_two_scale_result_vtk(
 ```
 
 ### 3.9 Closed-Loop Stress-Adaptive Topology Optimization Engine (Path A)
-*Module:* [`graphite.fea.stress_adaptation`](graphite/fea/stress_adaptation.py)
+*Module:* [`graphite.aristo.stress_adaptation`](graphite/aristo/stress_adaptation.py)
 ```python
 def build_neighborhood_filter(
     mesh: MacroMesh,

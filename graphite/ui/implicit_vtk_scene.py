@@ -494,6 +494,16 @@ class ImplicitVtkScene:
         )
         self._pillar_actor.VisibilityOff()
 
+        self._aristo_mapper = vtk.vtkPolyDataMapper()
+        self._aristo_mapper.SetScalarModeToUsePointData()
+        self._aristo_mapper.SetColorModeToDirectScalars()
+        self._aristo_mapper.SetRelativeCoincidentTopologyPolygonOffsetParameters(-1.5, -1.5)
+        self._aristo_actor = vtk.vtkActor()
+        self._aristo_actor.SetMapper(self._aristo_mapper)
+        self._aristo_actor.GetProperty().SetAmbient(0.25)
+        self._aristo_actor.GetProperty().SetDiffuse(0.75)
+        self._aristo_actor.VisibilityOff()
+
         self._cut_cap_plane = vtk.vtkPlaneSource()
         self._cut_cap_mapper = vtk.vtkPolyDataMapper()
         self._cut_cap_mapper.ScalarVisibilityOff()
@@ -533,6 +543,7 @@ class ImplicitVtkScene:
         self.renderer.AddActor(self._footprint_actor)
         self.renderer.AddActor(self._mesh_actor)
         self.renderer.AddActor(self._pillar_actor)
+        self.renderer.AddActor(self._aristo_actor)
         self.renderer.AddActor(self._cut_cap_actor)
         self.renderer.AddActor(self._cut_frame_actor)
         self.renderer.AddActor2D(self._corner_hud)
@@ -720,6 +731,49 @@ class ImplicitVtkScene:
             and self._mesh_raw_poly.GetNumberOfCells() > 0
         )
         self._mesh_actor.SetVisibility(1 if (visible and has_data) else 0)
+
+    def set_aristo_stress_mesh(
+        self,
+        fea_nodes: np.ndarray | None,
+        fea_surface_faces: np.ndarray | None,
+        nodal_p99_norm: np.ndarray | None,
+        *,
+        visible: bool = True,
+    ) -> None:
+        """Render P99-normalized nodal stress heatmap directly on the FEA skin."""
+        if (
+            fea_nodes is None
+            or fea_surface_faces is None
+            or nodal_p99_norm is None
+            or len(fea_surface_faces) == 0
+        ):
+            self._aristo_mapper.SetInputData(vtk.vtkPolyData())
+            self._aristo_actor.VisibilityOff()
+            return
+
+        from graphite.aristo.cross_section_viz import _get_colormap_lut
+
+        tm = trimesh.Trimesh(vertices=fea_nodes, faces=fea_surface_faces, process=False)
+        poly = trimesh_to_vtk_polydata(tm)
+        lut = _get_colormap_lut("turbo")
+        idx = np.clip(np.round(np.asarray(nodal_p99_norm, dtype=np.float64) * 255.0), 0, 255).astype(np.int64)
+        rgb = np.ascontiguousarray(lut[idx], dtype=np.uint8)
+        vtk_cols = numpy_support.numpy_to_vtk(rgb, deep=True)
+        vtk_cols.SetName("StressRGB")
+        poly.GetPointData().SetScalars(vtk_cols)
+
+        norms = vtk.vtkPolyDataNormals()
+        norms.SetInputData(poly)
+        norms.ComputePointNormalsOn()
+        norms.SplittingOff()
+        norms.Update()
+        self._aristo_mapper.SetInputData(norms.GetOutput())
+        self._aristo_actor.SetVisibility(1 if visible else 0)
+
+    def set_aristo_stress_visible(self, visible: bool) -> None:
+        inp = self._aristo_mapper.GetInput()
+        has_data = inp is not None and inp.GetNumberOfCells() > 0
+        self._aristo_actor.SetVisibility(1 if (visible and has_data) else 0)
 
     def set_micropillar_preview(self, poly: vtk.vtkPolyData | None) -> None:
         if poly is None or poly.GetNumberOfCells() == 0:

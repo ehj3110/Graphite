@@ -165,9 +165,16 @@ class AristoConfig:
         Override path to the Python 3.12 worker venv (default: repo ``.venv312/``).
         Env override: ``ARISTO_SURFACE_CLEAN_VENV312``.
     fea_linear_solver : str | None
-        Sparse direct solver for ``K u = F``. ``auto`` (default): PARDISO when
-        ``pypardiso`` is installed, else SciPy ``spsolve``. Set ``scipy`` or
-        ``pardiso`` explicitly. Env override: ``ARISTO_LINEAR_SOLVER``.
+        Linear solver for ``K u = F``: ``auto`` (default: PARDISO if installed,
+        else Jacobi-CG when ``n_dof > 120_000``, else SciPy ``spsolve``), or
+        explicit ``scipy``, ``pardiso``, or ``cg``. Env override:
+        ``ARISTO_LINEAR_SOLVER``.
+    fea_cg_rtol : float
+        Relative residual tolerance for Jacobi-preconditioned Conjugate Gradient
+        (default ``1e-4``).
+    fea_max_surface_faces : int | None
+        Optional surface triangle cap before Gmsh meshing; when set and exceeded,
+        ``simplify_stl_for_fea`` coarsens the 2-manifold skin cleanly.
 
     Gradient Adapter Hard Constraints
     ----------------------------------
@@ -228,6 +235,8 @@ class AristoConfig:
     fea_surface_clean_py312_worker: bool = True
     fea_surface_clean_venv312_dir: str | None = None
     fea_linear_solver: str | None = None
+    fea_cg_rtol: float = 1e-4
+    fea_max_surface_faces: int | None = None
 
     # Gradient adapter hard constraints (enforced downstream in stress_mapper.py)
     vf_floor: float = 0.10
@@ -272,10 +281,16 @@ class AristoConfig:
             raise ValueError(
                 f"load_magnitude must be positive, got {self.load_magnitude}."
             )
-        if self.load_mode not in ("full", "tension_half", "compression_half"):
+        if self.load_mode not in (
+            "full",
+            "tension_half",
+            "compression_half",
+            "normal_compression",
+            "normal_tension",
+        ):
             raise ValueError(
-                f"load_mode must be 'full', 'tension_half', or 'compression_half'. "
-                f"Got {self.load_mode}."
+                "load_mode must be 'full', 'tension_half', 'compression_half', "
+                f"'normal_compression', or 'normal_tension'. Got {self.load_mode}."
             )
         if self.bc_z_band_fraction is not None and not (
             0.0 < self.bc_z_band_fraction < 0.5
@@ -378,10 +393,22 @@ class AristoConfig:
             )
         if self.fea_linear_solver is not None:
             key = self.fea_linear_solver.strip().lower()
-            allowed = ("auto", "scipy", "superlu", "umfpack", "pardiso", "pypardiso", "mkl")
+            allowed = (
+                "auto",
+                "scipy",
+                "superlu",
+                "umfpack",
+                "pardiso",
+                "pypardiso",
+                "mkl",
+                "cg",
+                "pcg",
+                "jacobi_cg",
+            )
             if key not in allowed:
                 raise ValueError(
-                    f"fea_linear_solver must be one of auto, scipy, pardiso; got {self.fea_linear_solver!r}."
+                    "fea_linear_solver must be one of auto, scipy, pardiso, cg; "
+                    f"got {self.fea_linear_solver!r}."
                 )
 
     # ---------------------------------------------------------------------------

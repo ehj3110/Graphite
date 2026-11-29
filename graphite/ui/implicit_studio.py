@@ -88,11 +88,19 @@ from graphite.ui.implicit_state import (
     run_tpms_calibration,
     solve_four_way_pair,
 )
+from graphite.ui.aristo_studio_tab import AristoStudioTab
+from graphite.ui.assistant_drawer import StudioAssistantDrawer
+from graphite.ui.studio_assistant import validate_and_apply_state_patch
 from graphite.ui.implicit_vtk_scene import (
     ImplicitVtkScene,
     build_micropillar_preview_polydata,
     build_surface_footprint_polydata,
     compute_2d_slice_image,
+)
+from graphite.ui.surface_picker_dialog import (
+    SurfacePickerDialog,
+    selection_from_dict,
+    selection_to_dict,
 )
 
 
@@ -564,8 +572,12 @@ class ImplicitStudioWindow(QMainWindow):
         self._cad_health: dict[str, Any] = {}
         self._generated_mesh: trimesh.Trimesh | None = None
         self._last_result: GenerationResult | None = None
+        self._exported_stl_path: Path | None = None
+        self._sim_mesh_stale: bool = False
+        self._ready_for_stale: bool = False
         self._updating_ui = False
         self._enable_vtk = enable_vtk
+        self._assistant_user_visible = False
 
         self._cal_thread: QThread | None = None
         self._gen_thread: QThread | None = None
@@ -593,10 +605,13 @@ class ImplicitStudioWindow(QMainWindow):
         self._build_central_viewport()
         self._build_left_dock()
         self._build_right_dock()
+        self._build_assistant_dock()
         self._bind_shortcuts()
 
         self._sync_widgets_from_state()
         self._rebuild_cad_and_refresh()
+        self._refresh_sim_bc_summaries()
+        self._ready_for_stale = True
 
     # ------------------------------------------------------------------
     # Toolbar & Central Dual-Tab Viewport
@@ -604,6 +619,8 @@ class ImplicitStudioWindow(QMainWindow):
     def _build_toolbar(self) -> None:
         tb = QToolBar("Viewport Controls", self)
         tb.setMovable(False)
+        tb.setStyleSheet("QToolBar { spacing: 3px; } QToolBar QPushButton { padding: 4px 7px; }")
+        self._viewport_toolbar = tb
         self.addToolBar(Qt.TopToolBarArea, tb)
 
         for label, preset in (
@@ -658,7 +675,7 @@ class ImplicitStudioWindow(QMainWindow):
         self._slider_cut = QSlider(Qt.Horizontal)
         self._slider_cut.setRange(2, 98)
         self._slider_cut.setValue(50)
-        self._slider_cut.setFixedWidth(96)
+        self._slider_cut.setFixedWidth(72)
         self._slider_cut.sliderPressed.connect(self._on_cutaway_slider_pressed)
         self._slider_cut.sliderReleased.connect(self._on_cutaway_slider_released)
         self._slider_cut.valueChanged.connect(self._on_cutaway_value_changed)
@@ -679,6 +696,13 @@ class ImplicitStudioWindow(QMainWindow):
         self._btn_how_to_use.setToolTip("Open Graphite Implicit Studio quick-start workflow & shortcuts")
         self._btn_how_to_use.clicked.connect(lambda: self._show_help_popup("quick_start"))
         tb.addWidget(self._btn_how_to_use)
+
+        self._btn_ai_assistant = QPushButton("AI Assistant")
+        self._btn_ai_assistant.setObjectName("accentBtn")
+        self._btn_ai_assistant.setCheckable(True)
+        self._btn_ai_assistant.setToolTip("Toggle collapsible right-side AI Lattice Assistant drawer")
+        self._btn_ai_assistant.toggled.connect(self._on_ai_assistant_toggled)
+        tb.addWidget(self._btn_ai_assistant)
 
     def _build_central_viewport(self) -> None:
         self._tabs = QTabWidget()
@@ -774,6 +798,24 @@ class ImplicitStudioWindow(QMainWindow):
         slice_layout.addWidget(slice_split, 1)
 
         self._tabs.addTab(slice_tab, "2D Cross-Section Slice")
+
+        # Tab 3: Aristo Stress (FEA) — unlocked once STL is generated
+        self._aristo_tab = AristoStudioTab(self, enable_vtk=self._enable_vtk)
+        self._aristo_tab.pick_requested.connect(lambda: self._open_surface_picker("aristo"))
+        self._aristo_tab.help_requested.connect(lambda: self._show_help_popup("aristo_tab"))
+        self._aristo_tab.snapshot_requested.connect(self._on_snapshot_clicked)
+        self._aristo_tab.analysis_started.connect(
+            lambda: self._assistant_drawer.pause_for_heavy_task("Aristo FEA")
+        )
+        self._aristo_tab.log_message.connect(self._log)
+        self._aristo_stale_banner = self._aristo_tab.stale_banner
+        self._lbl_aristo_stl = self._aristo_tab.lbl_stl
+        self._lbl_aristo_bc_summary = self._aristo_tab.lbl_bc_summary
+        self._btn_pick_aristo_bc = self._aristo_tab.btn_pick
+        self._tabs.addTab(self._aristo_tab, "Aristo Stress (FEA)")
+
+        self._tabs.setTabEnabled(2, False)
+        self._tabs.setTabToolTip(2, "Generate Production Lattice (.stl) first to unlock Aristo FEA")
         self._tabs.currentChanged.connect(self._on_tab_changed)
 
     def _make_help_group(self, section_key: str, title: str) -> _HelpGroupBox:
@@ -1165,6 +1207,7 @@ class ImplicitStudioWindow(QMainWindow):
 
         scroll.setWidget(body)
         dock.setWidget(scroll)
+        self._left_dock = dock
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
 
     # ------------------------------------------------------------------
@@ -1285,7 +1328,57 @@ class ImplicitStudioWindow(QMainWindow):
         layout.addStretch(1)
         scroll.setWidget(body)
         dock.setWidget(scroll)
+        self._right_dock = dock
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
+
+    def _build_assistant_dock(self) -> None:
+        dock = QDockWidget("AI Lattice Assistant", self)
+        dock.setAllowedAreas(Qt.RightDockWidgetArea)
+        dock.setFeatures(QDockWidget.DockWidgetClosable)
+        dock.setMinimumWidth(330)
+
+        self._assistant_drawer = StudioAssistantDrawer(dock)
+        self._assistant_drawer.set_state_provider(lambda: (self.state, self._cad_mesh))
+        self._assistant_drawer.state_patch_requested.connect(self._on_assistant_state_patch)
+        self._assistant_drawer.generate_requested.connect(self._on_generate_clicked)
+        self._assistant_drawer.log_message.connect(self._log)
+
+        dock.setWidget(self._assistant_drawer)
+        dock.visibilityChanged.connect(self._on_assistant_dock_visibility_changed)
+        dock.setVisible(False)
+        self._assistant_dock = dock
+        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self.splitDockWidget(self._right_dock, dock, Qt.Horizontal)
+
+    def _on_ai_assistant_toggled(self, checked: bool) -> None:
+        self._assistant_user_visible = bool(checked)
+        if hasattr(self, "_assistant_dock"):
+            is_design_tab = self._tabs.currentIndex() in (0, 1)
+            self._assistant_dock.setVisible(bool(checked) and is_design_tab)
+
+    def _on_assistant_dock_visibility_changed(self, visible: bool) -> None:
+        if not hasattr(self, "_btn_ai_assistant"):
+            return
+        if self._tabs.currentIndex() in (0, 1):
+            self._assistant_user_visible = bool(visible)
+            if self._btn_ai_assistant.isChecked() != bool(visible):
+                self._btn_ai_assistant.blockSignals(True)
+                self._btn_ai_assistant.setChecked(bool(visible))
+                self._btn_ai_assistant.blockSignals(False)
+
+    def _on_assistant_state_patch(self, patch_dict: dict[str, Any]) -> None:
+        bounds = self._cad_mesh.bounds if self._cad_mesh is not None else None
+        res = validate_and_apply_state_patch(self.state, patch_dict, bounds=bounds)
+        self._sync_widgets_from_state()
+        if res.rebuild_cad:
+            self._rebuild_cad_and_refresh()
+        else:
+            self._update_telemetry_label()
+            self.refresh_visual_previews()
+            self._mark_simulation_mesh_stale()
+        self._assistant_drawer.append_applied_summary(res.applied, res.warnings)
+        if res.applied:
+            self._log(f"AI Assistant updated: {', '.join(res.applied.keys())}")
 
     def _make_spin(
         self,
@@ -1418,6 +1511,7 @@ class ImplicitStudioWindow(QMainWindow):
             self._chk_show_gen_mesh_dock.setChecked(bool(s.show_generated_3d_mesh))
         finally:
             self._updating_ui = False
+        self._refresh_sim_bc_summaries()
 
     def _populate_knot_table(self) -> None:
         self._tbl_knots.blockSignals(True)
@@ -1603,6 +1697,7 @@ class ImplicitStudioWindow(QMainWindow):
             self._updating_ui = was_updating
         self._update_telemetry_label()
         self._preview_timer.start()
+        self._mark_simulation_mesh_stale()
 
     def _update_four_way_box_states(self) -> None:
         d1 = str(self._combo_size_drv.currentData() or "")
@@ -1675,6 +1770,7 @@ class ImplicitStudioWindow(QMainWindow):
             self._updating_ui = False
         self._update_telemetry_label()
         self._preview_timer.start()
+        self._mark_simulation_mesh_stale()
 
     def _on_auto_res_toggled(self) -> None:
         if self._updating_ui:
@@ -1708,6 +1804,7 @@ class ImplicitStudioWindow(QMainWindow):
         self._combo_preset.setCurrentIndex(0)
         self._update_telemetry_label()
         self._preview_timer.start()
+        self._mark_simulation_mesh_stale()
         self._log(f"Applied preset: {preset_name}")
 
     def _on_knot_table_edited(self, _item: QTableWidgetItem) -> None:
@@ -1729,6 +1826,7 @@ class ImplicitStudioWindow(QMainWindow):
         self.state.multi_knot_knots = knots
         self._update_telemetry_label()
         self._preview_timer.start()
+        self._mark_simulation_mesh_stale()
 
     def _add_knot_row(self) -> None:
         last = self.state.multi_knot_knots[-1] if self.state.multi_knot_knots else {"pos_mm": 0.0, "L_mm": 4.0, "w_mm": 0.5, "sf": 0.35}
@@ -1742,6 +1840,7 @@ class ImplicitStudioWindow(QMainWindow):
         )
         self._populate_knot_table()
         self._preview_timer.start()
+        self._mark_simulation_mesh_stale()
 
     def _remove_knot_row(self) -> None:
         if len(self.state.multi_knot_knots) <= 2:
@@ -1751,6 +1850,7 @@ class ImplicitStudioWindow(QMainWindow):
         self.state.multi_knot_knots.pop(idx)
         self._populate_knot_table()
         self._preview_timer.start()
+        self._mark_simulation_mesh_stale()
 
     def _on_band_table_edited(self, _item: QTableWidgetItem) -> None:
         if self._updating_ui:
@@ -1775,6 +1875,7 @@ class ImplicitStudioWindow(QMainWindow):
         self.state.piecewise_sf = sfs
         self._update_telemetry_label()
         self._preview_timer.start()
+        self._mark_simulation_mesh_stale()
 
     def _add_band_row(self) -> None:
         last_b = self.state.piecewise_breaks_mm[-1] if self.state.piecewise_breaks_mm else 0.0
@@ -1784,6 +1885,7 @@ class ImplicitStudioWindow(QMainWindow):
         self.state.piecewise_sf.append(float(self.state.piecewise_sf[-1]))
         self._populate_band_table()
         self._preview_timer.start()
+        self._mark_simulation_mesh_stale()
 
     def _remove_band_row(self) -> None:
         if len(self.state.piecewise_L_mm) <= 2:
@@ -1794,6 +1896,7 @@ class ImplicitStudioWindow(QMainWindow):
         self.state.piecewise_sf.pop()
         self._populate_band_table()
         self._preview_timer.start()
+        self._mark_simulation_mesh_stale()
 
     def _on_generic_param_changed(self) -> None:
         if self._updating_ui:
@@ -1801,6 +1904,75 @@ class ImplicitStudioWindow(QMainWindow):
         self._pull_state_from_widgets()
         self._update_telemetry_label()
         self._preview_timer.start()
+        self._mark_simulation_mesh_stale()
+
+    def _mark_simulation_mesh_stale(self) -> None:
+        """Flag simulation tab amber when design changes after the last STL export."""
+        if not self._ready_for_stale or self._updating_ui or self._exported_stl_path is None:
+            return
+        if not self._sim_mesh_stale:
+            self._sim_mesh_stale = True
+            self._aristo_stale_banner.setVisible(True)
+
+    def _refresh_sim_bc_summaries(self) -> None:
+        """Update human-readable BC summary badge on the Aristo tab."""
+        abc = selection_from_dict(self.state.aristo_bc)
+        f_txt = f"{len(abc.fixed_facet_ids)} facet(s)" if abc.fixed_facet_ids else "Auto (-Z Bottom)"
+        l_txt = f"{len(abc.load_facet_ids)} facet(s)" if abc.load_facet_ids else "Auto (+Z Top)"
+        self._lbl_aristo_bc_summary.setText(
+            f"Mode: {abc.mode} | Fixed: {f_txt} | Load: {l_txt} ({abc.load_mode})"
+        )
+
+    def _open_surface_picker(self, sim_mode: str = "aristo", *, exec_dialog: bool = True) -> SurfacePickerDialog | None:
+        """Launch pure-VTK Bambu-style facet picker on current CAD envelope."""
+        if self._cad_mesh is None or len(self._cad_mesh.faces) == 0:
+            QMessageBox.information(self, "CAD Mesh Missing", "Build or load a valid CAD geometry first.")
+            return None
+        prim = self.state.primitive_shape if self.state.geometry_source == "Primitive" else None
+        dlg = SurfacePickerDialog(
+            self._cad_mesh,
+            sim_mode="aristo",
+            primitive_shape=prim,
+            initial_selection=self.state.aristo_bc,
+            enable_vtk=self._enable_vtk,
+            parent=self,
+        )
+        if exec_dialog and dlg.exec() == QDialog.Accepted:
+            data = dlg.get_selection_dict()
+            self.state.aristo_bc = data
+            self._refresh_sim_bc_summaries()
+            self._sync_aristo_tab_context()
+            self._log(f"Updated ARISTO boundary surfaces: {data.get('load_mode')}")
+        return dlg
+
+    def _sync_aristo_tab_context(self) -> None:
+        prim = self.state.primitive_shape if self.state.geometry_source == "Primitive" else None
+        self._aristo_tab.set_context(
+            stl_path=self._exported_stl_path,
+            fallback_mesh=self._generated_mesh,
+            cad_mesh=self._cad_mesh,
+            primitive_shape=prim,
+            bc_dict=self.state.aristo_bc,
+        )
+
+    def _on_aristo_3d_overlay_changed(self, result: Any, visible: bool) -> None:
+        if self._scene is None:
+            return
+        if result is None or not visible:
+            self._scene.set_aristo_stress_visible(False)
+        else:
+            nodal = (
+                result.von_mises_nodal_p99_norm
+                if result.von_mises_nodal_p99_norm is not None
+                else result.von_mises_nodal_norm
+            )
+            self._scene.set_aristo_stress_mesh(
+                result.fea_nodes,
+                result.fea_surface_faces,
+                nodal,
+                visible=True,
+            )
+        self._render_vtk()
 
     # ------------------------------------------------------------------
     # CAD + Visual Preview Updates
@@ -1814,6 +1986,7 @@ class ImplicitStudioWindow(QMainWindow):
             if self._scene is not None:
                 self._scene.set_cad_mesh(mesh, reset_cam=True)
             self._update_telemetry_label()
+            self._mark_simulation_mesh_stale()
             self.refresh_visual_previews(reset_cam=True)
         except Exception as exc:
             self._lbl_cad_health.setText(f"CAD Error: {exc}")
@@ -2000,6 +2173,15 @@ class ImplicitStudioWindow(QMainWindow):
             self._slice_timer.start()
 
     def _on_tab_changed(self, idx: int) -> None:
+        is_design_tab = idx in (0, 1)
+        if hasattr(self, "_left_dock"):
+            self._left_dock.setVisible(is_design_tab)
+        if hasattr(self, "_right_dock"):
+            self._right_dock.setVisible(is_design_tab)
+        if hasattr(self, "_assistant_dock"):
+            self._assistant_dock.setVisible(is_design_tab and self._assistant_user_visible)
+        if hasattr(self, "_viewport_toolbar"):
+            self._viewport_toolbar.setVisible(is_design_tab)
         if idx == 1:
             self._refresh_slice_tab()
 
@@ -2139,6 +2321,8 @@ class ImplicitStudioWindow(QMainWindow):
     def _on_generate_clicked(self) -> None:
         if self._gen_thread is not None and self._gen_thread.isRunning():
             return
+        if hasattr(self, "_assistant_drawer"):
+            self._assistant_drawer.pause_for_heavy_task("Production lattice generation")
         self._pull_state_from_widgets()
         self._btn_generate.setEnabled(False)
         self._progress.setValue(0)
@@ -2187,6 +2371,19 @@ class ImplicitStudioWindow(QMainWindow):
             if wt
             else "font-family: Consolas, monospace; color: #fbbf24;"
         )
+
+        # Unlock Aristo simulation tab once a real STL file exists on disk
+        stl_paths = [p for p in res.output_paths if p.suffix.lower() == ".stl" and p.is_file()]
+        if stl_paths:
+            self._exported_stl_path = stl_paths[0]
+            self._sim_mesh_stale = False
+            self._aristo_stale_banner.setVisible(False)
+            stl_txt = f"Exported Mesh: {self._exported_stl_path.name} ({faces:,} faces)"
+            self._lbl_aristo_stl.setText(stl_txt)
+            self._tabs.setTabEnabled(2, True)
+            self._tabs.setTabToolTip(2, "Run normalized Aristo FEA stress concentration analysis")
+            self._refresh_sim_bc_summaries()
+            self._sync_aristo_tab_context()
 
         # Optional 3D mesh display: ONLY render if user explicitly checked the toggle
         if self._scene is not None:
@@ -2315,8 +2512,18 @@ class ImplicitStudioWindow(QMainWindow):
         from PIL import Image
 
         QApplication.processEvents()
-        if self._vtk_widget is not None and self._tabs.currentIndex() == 0:
-            self._vtk_widget.GetRenderWindow().Render()
+        active_vtk: Any | None = None
+        if self._tabs.currentIndex() == 0 and self._vtk_widget is not None:
+            active_vtk = self._vtk_widget
+        elif (
+            self._tabs.currentIndex() == 2
+            and hasattr(self, "_aristo_tab")
+            and self._aristo_tab._vtk_widget is not None
+        ):
+            active_vtk = self._aristo_tab._vtk_widget
+
+        if active_vtk is not None:
+            active_vtk.GetRenderWindow().Render()
             QApplication.processEvents()
 
         pixmap = self.grab()
@@ -2325,8 +2532,8 @@ class ImplicitStudioWindow(QMainWindow):
         pixmap.save(qbuf, "PNG")
         win_img = Image.open(io.BytesIO(bytes(qbuf.data()))).convert("RGBA")
 
-        if self._vtk_widget is not None and self._tabs.currentIndex() == 0:
-            rw = self._vtk_widget.GetRenderWindow()
+        if active_vtk is not None:
+            rw = active_vtk.GetRenderWindow()
             w2i = vtk.vtkWindowToImageFilter()
             w2i.SetInput(rw)
             w2i.SetInputBufferTypeToRGB()
@@ -2340,10 +2547,10 @@ class ImplicitStudioWindow(QMainWindow):
             vtk_bytes = bytes(memoryview(png_writer.GetResult()))
             vtk_img = Image.open(io.BytesIO(vtk_bytes)).convert("RGBA")
 
-            top_left = self._vtk_widget.mapTo(self, QPoint(0, 0))
+            top_left = active_vtk.mapTo(self, QPoint(0, 0))
             dpr = float(self.devicePixelRatioF())
-            target_w = int(round(self._vtk_widget.width() * dpr))
-            target_h = int(round(self._vtk_widget.height() * dpr))
+            target_w = int(round(active_vtk.width() * dpr))
+            target_h = int(round(active_vtk.height() * dpr))
             if target_w > 0 and target_h > 0:
                 if vtk_img.size != (target_w, target_h):
                     vtk_img = vtk_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
@@ -2370,6 +2577,10 @@ class ImplicitStudioWindow(QMainWindow):
         self._preview_timer.stop()
         self._cutaway_cap_timer.stop()
         self._slice_timer.stop()
+        if hasattr(self, "_aristo_tab"):
+            self._aristo_tab.shutdown()
+        if hasattr(self, "_assistant_drawer"):
+            self._assistant_drawer.shutdown()
         if self._vtk_widget is not None:
             try:
                 self._vtk_widget.Finalize()

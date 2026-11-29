@@ -552,10 +552,10 @@ def test_section_help_popups_complete() -> None:
             "export_ledger",
         }
         assert set(win._help_boxes.keys()) == expected_sections
-        assert set(SECTION_HELP_DOCS.keys()) == expected_sections | {"quick_start"}
+        assert set(SECTION_HELP_DOCS.keys()) == expected_sections | {"quick_start", "aristo_tab", "ai_assistant"}
         assert win._btn_how_to_use.text() == "How to Use (?)"
 
-        for key in expected_sections | {"quick_start"}:
+        for key in expected_sections | {"quick_start", "aristo_tab"}:
             if key in win._help_boxes:
                 box = win._help_boxes[key]
                 assert box.help_btn.text() == "?"

@@ -95,40 +95,15 @@ def build_elasticity_tensor(E: float, nu: float) -> np.ndarray:
     return C
 
 
-def assemble_global_K(
+def assemble_global_K_with_grads(
     nodes: np.ndarray,
     elements: np.ndarray,
     E: float,
     nu: float,
-) -> tuple[csr_matrix, np.ndarray]:
+) -> tuple[csr_matrix, np.ndarray, np.ndarray]:
     """
-    Assemble the global stiffness matrix K for a P1 tetrahedral mesh.
-
-    Fully vectorized — no Python loops over elements. Uses COO accumulation
-    then converts to CSR for downstream solving.
-
-    Parameters
-    ----------
-    nodes : ndarray, shape (N, 3)
-        Global node coordinates (mm).
-    elements : ndarray, shape (M, 4)
-        Tetrahedral connectivity, zero-based node indices.
-    E : float
-        Young's modulus (MPa).
-    nu : float
-        Poisson's ratio.
-
-    Returns
-    -------
-    K : scipy.sparse.csr_matrix, shape (3N, 3N)
-        Symmetric global stiffness matrix in CSR format.
-    volumes : ndarray, shape (M,)
-        Element volumes (mm³).
-
-    Raises
-    ------
-    ValueError
-        If any element has non-positive volume (degenerate or inverted tet).
+    Assemble global stiffness matrix ``K`` and return ``(K, volumes, dN_phys)``
+    using a single pre-allocated COO buffer so ``J`` is inverted once per solve.
     """
     N = nodes.shape[0]
     M = elements.shape[0]
@@ -137,40 +112,48 @@ def assemble_global_K(
     C = build_elasticity_tensor(E, nu)
     _, dN_phys, volumes = _compute_jacobians_and_grads(nodes, elements)
 
-    # ---------- B matrices: (M, 6, 12) ----------
+    if M == 0:
+        return coo_matrix((n_dof, n_dof), dtype=np.float64).tocsr(), volumes, dN_phys
+
     B = _build_B_matrices(dN_phys)
-
-    # ---------- K_e = Vₑ · Bᵀ C B (chunked COO assembly) ----------
-    # Avoid allocating (M, 12, 12) for large lattice meshes (~2M+ tets).
-    chunk = 10_000
+    chunk = 25_000
     dof_offsets = np.arange(3, dtype=np.int64)
-    K = None
+    total_nnz = M * 144
+    data_buf = np.empty(total_nnz, dtype=np.float64)
+    rows_buf = np.empty(total_nnz, dtype=np.int64)
+    cols_buf = np.empty(total_nnz, dtype=np.int64)
 
+    cursor = 0
     for start in range(0, M, chunk):
         end = min(start + chunk, M)
+        n_chunk = end - start
+        span = n_chunk * 144
         B_chunk = B[start:end]
         vol_chunk = volumes[start:end]
         elems_chunk = elements[start:end]
-        n_chunk = end - start
 
         CB = np.einsum("ij,mjk->mik", C, B_chunk)
         BtCB = np.einsum("mji,mjk->mik", B_chunk, CB)
         K_e = vol_chunk[:, np.newaxis, np.newaxis] * BtCB
 
-        node_dofs = elems_chunk[:, :, np.newaxis] * 3 + dof_offsets
-        global_dofs = node_dofs.reshape(n_chunk, 12)
-        rows_coo = np.repeat(global_dofs, 12, axis=1).ravel()
-        cols_coo = np.tile(global_dofs, (1, 12)).ravel()
-        K_chunk = coo_matrix(
-            (K_e.ravel(), (rows_coo, cols_coo)),
-            shape=(n_dof, n_dof),
-        )
-        K = K_chunk if K is None else K + K_chunk
+        global_dofs = (elems_chunk[:, :, np.newaxis] * 3 + dof_offsets).reshape(n_chunk, 12)
+        rows_buf[cursor : cursor + span] = np.repeat(global_dofs, 12, axis=1).ravel()
+        cols_buf[cursor : cursor + span] = np.tile(global_dofs, (1, 12)).ravel()
+        data_buf[cursor : cursor + span] = K_e.ravel()
+        cursor += span
 
-    if K is None:
-        K = coo_matrix((n_dof, n_dof))
-    K = K.tocsr()
+    K = coo_matrix((data_buf, (rows_buf, cols_buf)), shape=(n_dof, n_dof)).tocsr()
+    return K, volumes, dN_phys
 
+
+def assemble_global_K(
+    nodes: np.ndarray,
+    elements: np.ndarray,
+    E: float,
+    nu: float,
+) -> tuple[csr_matrix, np.ndarray]:
+    """Assemble global stiffness matrix ``K`` and return ``(K, volumes)``."""
+    K, volumes, _dN = assemble_global_K_with_grads(nodes, elements, E, nu)
     return K, volumes
 
 
@@ -238,31 +221,20 @@ def compute_element_stresses(
     u: np.ndarray,
     E: float,
     nu: float,
+    *,
+    dN_phys: np.ndarray | None = None,
 ) -> np.ndarray:
     """
     Compute per-element Von Mises stress from the nodal displacement vector.
 
     Fully vectorized via einsum — no Python loops over elements.
-
-    Parameters
-    ----------
-    nodes : ndarray, shape (N, 3)
-    elements : ndarray, shape (M, 4)
-    u : ndarray, shape (3N,)
-        Global nodal displacement vector (mm units if E in MPa).
-    E : float
-        Young's modulus (MPa).
-    nu : float
-        Poisson's ratio.
-
-    Returns
-    -------
-    von_mises : ndarray, shape (M,)
-        Von Mises stress per element (MPa, raw physical units).
+    Pass precomputed ``dN_phys`` from ``assemble_global_K_with_grads`` to avoid
+    re-inverting element Jacobians.
     """
     M = elements.shape[0]
     C = build_elasticity_tensor(E, nu)
-    _, dN_phys, _ = _compute_jacobians_and_grads(nodes, elements)
+    if dN_phys is None:
+        _, dN_phys, _ = _compute_jacobians_and_grads(nodes, elements)
     B = _build_B_matrices(dN_phys)  # (M, 6, 12)
 
     # ---------- Gather element displacements ----------

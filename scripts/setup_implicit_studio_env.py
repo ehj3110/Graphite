@@ -24,9 +24,11 @@ REQUIRED_MODULES: tuple[tuple[str, str], ...] = (
     ("vtk", "3D OpenGL viewport & Flying Edges"),
     ("PIL", "Pillow 2D slice & snapshot capture"),
     ("networkx", "Micropillar & surface region graph"),
+    ("gmsh", "Tetrahedral FEA meshing (Aristo)"),
 )
 
 OPTIONAL_MODULES: tuple[tuple[str, str], ...] = (
+    ("pypardiso", "Fast Intel MKL PARDISO FEA solver"),
     ("lxml", "Optional native .3MF export"),
     ("yaml", "Optional YAML headless recipes"),
 )
