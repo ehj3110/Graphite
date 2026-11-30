@@ -35,7 +35,7 @@ from graphite.ui.studio_assistant import (  # noqa: E402
     LocalLlamaServer,
 )
 
-LLAMA_RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
+LLAMA_RELEASES_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
 
 
 def _get_ram_info_gb() -> tuple[float, float] | None:
@@ -95,23 +95,24 @@ def _stream_download(url: str, dest_path: Path, label: str) -> Path:
     return dest_path
 
 
-def _find_windows_avx2_asset(release_json: dict) -> str:
-    assets = release_json.get("assets") or []
+def _find_windows_avx2_asset(releases_payload: list[dict] | dict) -> str:
+    releases = releases_payload if isinstance(releases_payload, list) else [releases_payload]
     candidates: list[str] = []
-    for asset in assets:
-        name = str(asset.get("name") or "")
-        low = name.lower()
-        if not low.endswith(".zip"):
-            continue
-        if "win" in low and ("x64" in low or "avx2" in low):
-            if "cuda" not in low and "vulkan" not in low and "sycl" not in low and "opencl" not in low:
-                url = str(asset.get("browser_download_url") or "")
-                if "avx2" in low:
-                    return url
-                candidates.append(url)
+    for rel in releases:
+        for asset in rel.get("assets") or []:
+            name = str(asset.get("name") or "")
+            low = name.lower()
+            if not low.endswith(".zip"):
+                continue
+            if "win" in low and ("x64" in low or "avx2" in low):
+                if "cuda" not in low and "vulkan" not in low and "sycl" not in low and "opencl" not in low:
+                    url = str(asset.get("browser_download_url") or "")
+                    if "cpu-x64" in low or "avx2" in low:
+                        return url
+                    candidates.append(url)
     if candidates:
         return candidates[0]
-    raise RuntimeError("Could not find a Windows x64 CPU zip asset in the latest llama.cpp release.")
+    raise RuntimeError("Could not find a Windows x64 CPU zip asset in recent llama.cpp releases.")
 
 
 def install_edge_llm(*, lite: bool = False, edge_dir: Path | None = None) -> int:
