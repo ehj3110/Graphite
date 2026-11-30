@@ -208,3 +208,11 @@ def test_studio_window_assistant_drawer_and_tab_visibility() -> None:
     finally:
         win.close()
         win.deleteLater()
+
+    win_no_ai = ImplicitStudioWindow(enable_vtk=False, enable_ai=False)
+    try:
+        assert not hasattr(win_no_ai, "_assistant_dock")
+        assert not hasattr(win_no_ai, "_btn_ai_assistant")
+    finally:
+        win_no_ai.close()
+        win_no_ai.deleteLater()

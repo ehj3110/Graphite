@@ -24,6 +24,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--recipe", type=Path, default=None, help="Run single saved JSON recipe headlessly")
     parser.add_argument("--batch", type=Path, nargs="+", default=None, help="Run multiple saved JSON recipes sequentially")
     parser.add_argument("--output-dir", type=Path, default=None, help="Override output root directory for headless runs")
+    parser.add_argument("--no-ai", action="store_true", help="Launch without the AI Lattice Assistant drawer")
     args, qt_args = parser.parse_known_args(argv)
 
     if args.check_env:
@@ -56,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
 
     from graphite.ui.implicit_studio import launch_implicit_studio
 
-    return launch_implicit_studio([sys.argv[0], *qt_args])
+    return launch_implicit_studio([sys.argv[0], *qt_args], enable_ai=not args.no_ai)
 
 
 if __name__ == "__main__":

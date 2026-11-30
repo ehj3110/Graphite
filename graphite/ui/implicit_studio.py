@@ -561,9 +561,13 @@ class ImplicitStudioWindow(QMainWindow):
         initial_state: ImplicitStudioState | None = None,
         *,
         enable_vtk: bool = True,
+        enable_ai: bool = True,
     ) -> None:
         super().__init__()
-        self.setWindowTitle("Graphite Implicit Studio")
+        self._enable_ai = bool(enable_ai)
+        self.setWindowTitle(
+            "Graphite Implicit Studio (AI)" if self._enable_ai else "Graphite Implicit Studio"
+        )
         self.resize(1540, 940)
         self.setStyleSheet(DARK_STYLESHEET)
 
@@ -605,7 +609,8 @@ class ImplicitStudioWindow(QMainWindow):
         self._build_central_viewport()
         self._build_left_dock()
         self._build_right_dock()
-        self._build_assistant_dock()
+        if self._enable_ai:
+            self._build_assistant_dock()
         self._bind_shortcuts()
 
         self._sync_widgets_from_state()
@@ -697,12 +702,13 @@ class ImplicitStudioWindow(QMainWindow):
         self._btn_how_to_use.clicked.connect(lambda: self._show_help_popup("quick_start"))
         tb.addWidget(self._btn_how_to_use)
 
-        self._btn_ai_assistant = QPushButton("AI Assistant")
-        self._btn_ai_assistant.setObjectName("accentBtn")
-        self._btn_ai_assistant.setCheckable(True)
-        self._btn_ai_assistant.setToolTip("Toggle collapsible right-side AI Lattice Assistant drawer")
-        self._btn_ai_assistant.toggled.connect(self._on_ai_assistant_toggled)
-        tb.addWidget(self._btn_ai_assistant)
+        if self._enable_ai:
+            self._btn_ai_assistant = QPushButton("AI Assistant")
+            self._btn_ai_assistant.setObjectName("accentBtn")
+            self._btn_ai_assistant.setCheckable(True)
+            self._btn_ai_assistant.setToolTip("Toggle collapsible right-side AI Lattice Assistant drawer")
+            self._btn_ai_assistant.toggled.connect(self._on_ai_assistant_toggled)
+            tb.addWidget(self._btn_ai_assistant)
 
     def _build_central_viewport(self) -> None:
         self._tabs = QTabWidget()
@@ -805,7 +811,11 @@ class ImplicitStudioWindow(QMainWindow):
         self._aristo_tab.help_requested.connect(lambda: self._show_help_popup("aristo_tab"))
         self._aristo_tab.snapshot_requested.connect(self._on_snapshot_clicked)
         self._aristo_tab.analysis_started.connect(
-            lambda: self._assistant_drawer.pause_for_heavy_task("Aristo FEA")
+            lambda: (
+                self._assistant_drawer.pause_for_heavy_task("Aristo FEA")
+                if hasattr(self, "_assistant_drawer")
+                else None
+            )
         )
         self._aristo_tab.log_message.connect(self._log)
         self._aristo_stale_banner = self._aristo_tab.stale_banner
@@ -2593,6 +2603,7 @@ def launch_implicit_studio(
     argv: list[str] | None = None,
     *,
     enable_vtk: bool = True,
+    enable_ai: bool = True,
     show: bool = True,
 ) -> int:
     """Launch the standalone Graphite Implicit Studio desktop application."""
@@ -2600,7 +2611,7 @@ def launch_implicit_studio(
     owns_app = app is None
     if owns_app:
         app = QApplication(argv if argv is not None else sys.argv)
-    win = ImplicitStudioWindow(enable_vtk=enable_vtk)
+    win = ImplicitStudioWindow(enable_vtk=enable_vtk, enable_ai=enable_ai)
     if show:
         win.show()
     if owns_app:
