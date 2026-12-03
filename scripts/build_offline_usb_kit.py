@@ -35,35 +35,28 @@ from scripts.setup_edge_llm import _stream_download, install_edge_llm  # noqa: E
 VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 
 
-def _export_git_archive(ref: str, dest_dir: Path) -> None:
+def _export_studio_tree(dest_dir: Path) -> None:
     if dest_dir.exists():
         shutil.rmtree(dest_dir, ignore_errors=True)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    archive_zip = dest_dir.parent / f"_{dest_dir.name}_src.zip"
-    subprocess.check_call(
-        [
-            "git",
-            "-C",
-            str(REPO_ROOT),
-            "archive",
-            "--format=zip",
-            "--output",
-            str(archive_zip),
-            ref,
-            "--",
-            "graphite",
-            "launch_implicit_studio.bat",
-            "requirements-implicit-studio.txt",
-            "README.md",
-            "docs/IMPLICIT_STUDIO_GUIDE.md",
-            "scripts/launch_implicit_gui.py",
-            "scripts/setup_implicit_studio_env.py",
-            "scripts/setup_edge_llm.py",
-        ]
-    )
-    with zipfile.ZipFile(archive_zip, "r") as zf:
-        zf.extractall(dest_dir)
-    archive_zip.unlink(missing_ok=True)
+
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "*.gdoc", "*.bak.py", ".git")
+    shutil.copytree(REPO_ROOT / "graphite", dest_dir / "graphite", ignore=ignore, dirs_exist_ok=True)
+
+    for rel in (
+        "launch_implicit_studio.bat",
+        "requirements-implicit-studio.txt",
+        "README.md",
+        "docs/IMPLICIT_STUDIO_GUIDE.md",
+        "scripts/launch_implicit_gui.py",
+        "scripts/setup_implicit_studio_env.py",
+        "scripts/setup_edge_llm.py",
+    ):
+        src = REPO_ROOT / rel
+        if src.is_file():
+            dst = dest_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
 
 
 def _patch_no_ai_launcher(app_dir: Path) -> None:
@@ -326,10 +319,10 @@ def build_offline_usb_kit(
 
     std_dir = kit_dir / "Graphite_Implicit_Studio"
     ai_dir = kit_dir / "Graphite_Implicit_Studio_With_AI"
-    print(f"Exporting clean git archive '{ref}' -> Standard & With-AI folders...")
-    _export_git_archive(ref, std_dir)
+    print("Copying working-tree Implicit Studio -> Standard & With-AI folders...")
+    _export_studio_tree(std_dir)
     _patch_no_ai_launcher(std_dir)
-    _export_git_archive(ref, ai_dir)
+    _export_studio_tree(ai_dir)
 
     _write_install_bat(kit_dir, py_ver, py_mm, py_installer_name)
     _write_readme(kit_dir, py_ver)

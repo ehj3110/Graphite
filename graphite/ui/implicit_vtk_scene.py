@@ -546,7 +546,7 @@ class ImplicitVtkScene:
         self.renderer.AddActor(self._aristo_actor)
         self.renderer.AddActor(self._cut_cap_actor)
         self.renderer.AddActor(self._cut_frame_actor)
-        self.renderer.AddActor2D(self._corner_hud)
+        self.renderer.AddViewProp(self._corner_hud)
 
         self._setup_studio_lights()
 

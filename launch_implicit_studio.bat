@@ -15,4 +15,11 @@ if exist ".venv_studio\Scripts\python.exe" (
 )
 
 "%PY_EXE%" scripts\launch_implicit_gui.py %*
+if errorlevel 1 (
+    echo.
+    echo Graphite Implicit Studio exited with an error. See messages above.
+    pause
+    endlocal
+    exit /b 1
+)
 endlocal
