@@ -1,6 +1,6 @@
 # Graphite scripts
 
-Headless CLIs beside `app.py`. **Library code lives in `graphite/`** — scripts should stay thin.
+Headless CLIs and packaging utilities. **Library code lives in `graphite/`** — scripts should stay thin.
 
 **Agents:** [AGENTS.md](../AGENTS.md) first, then the matching [package README](../graphite/explicit/README.md) (or other `graphite/*/README.md`). Prefer **Tier 1** below; treat **Tier 2 / `archive/`** as cold — do not open first.
 
@@ -23,6 +23,7 @@ Headless CLIs beside `app.py`. **Library code lives in `graphite/`** — scripts
 | [`mesh_tpms_lattice_gmsh.py`](mesh_tpms_lattice_gmsh.py) | Extended TPMS mesh CLI |
 | [`fix_lattice_stl_slivers.py`](fix_lattice_stl_slivers.py) | Targeted cap sliver repair |
 | [`clean_stl_surface.py`](clean_stl_surface.py) | Optional Open3D surface prep |
+| [`launch_aristo_gui.py`](launch_aristo_gui.py) | Launch standalone interactive 3D Topology Optimization studio (Trame) |
 
 ### Vocal LBM
 
@@ -37,7 +38,15 @@ Headless CLIs beside `app.py`. **Library code lives in `graphite/`** — scripts
 
 | Script | Role |
 |--------|------|
+| [`launch_implicit_gui.py`](launch_implicit_gui.py) | Launch Graphite Implicit Studio GUI (`--no-ai` optional) or run `--recipe` / `--batch` / `--check-env` headlessly |
+| [`setup_implicit_studio_env.py`](setup_implicit_studio_env.py) | Lab workstation environment checker (`--check`) & minimal venv bootstrapper (`--create-venv`) |
+| [`setup_edge_llm.py`](setup_edge_llm.py) | Download/verify offline `llama-server.exe` + `Qwen2.5-3B-Instruct` (or `--lite` 1.5B) into `.edge_llm/` |
+| [`build_offline_usb_kit.py`](build_offline_usb_kit.py) | Package air-gapped USB installer kit (both Standard & With-AI, wheels, Python, VC++, Edge LLM) |
+| [`verify_implicit_studio_screenshots.py`](verify_implicit_studio_screenshots.py) | Generate Phase 1 remote-review UI + VTK + 2D slice screenshots under `outputs/implicit_studio/phase1/` |
+| [`verify_implicit_studio_phase2_screenshots.py`](verify_implicit_studio_phase2_screenshots.py) | Generate Phase 2 remote-review UI + cutaway + profile chart + STL fixture screenshots under `outputs/implicit_studio/phase2/` |
+| [`verify_implicit_studio_phase3_screenshots.py`](verify_implicit_studio_phase3_screenshots.py) | Generate Phase 3 remote-review micro-features, 3D axes triad, HUD, and 2D texture screenshots under `outputs/implicit_studio/phase3/` |
 | [`generate_lattice.py`](generate_lattice.py) | YAML/JSON headless lattice driver |
+| [`build_tpms_wheel.py`](build_tpms_wheel.py) | Build IP-scoped headless `graphite-tpms` `.whl` + `outputs/dist/tpms_handoff/` bundle |
 | [`generate_piecewise_splitp_implicit.py`](generate_piecewise_splitp_implicit.py) | Piecewise Split-P cylinder/box (single-pass) |
 | [`generate_piecewise_woodpile.py`](generate_piecewise_woodpile.py) | Piecewise cross-hatch woodpile (`--generator extrude` default) |
 | [`generate_piecewise_woodpile_implicit.py`](generate_piecewise_woodpile_implicit.py) | Deprecated → `generate_piecewise_woodpile.py` |

@@ -5,7 +5,7 @@ from __future__ import annotations
 from html import escape
 from typing import Any, Callable
 
-from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -78,6 +78,10 @@ class StudioAssistantDrawer(QWidget):
         self._thread: QThread | None = None
         self._worker: _AssistantTurnWorker | None = None
         self._messages_html: list[str] = []
+        self._thinking_step = 0
+        self._thinking_timer = QTimer(self)
+        self._thinking_timer.setInterval(350)
+        self._thinking_timer.timeout.connect(self._advance_thinking_dots)
 
         self._build_ui()
         self._refresh_status_pill()
@@ -199,6 +203,7 @@ class StudioAssistantDrawer(QWidget):
         self._refresh_status_pill()
 
     def pause_for_heavy_task(self, reason: str) -> None:
+        self._stop_thinking_animation()
         was_running = self._controller.server.is_running()
         self._controller.server.stop()
         if was_running:
@@ -213,6 +218,7 @@ class StudioAssistantDrawer(QWidget):
             self._refresh_status_pill()
 
     def shutdown(self) -> None:
+        self._stop_thinking_animation()
         if self._thread is not None and self._thread.isRunning():
             self._thread.quit()
             self._thread.wait(1500)
@@ -234,11 +240,7 @@ class StudioAssistantDrawer(QWidget):
         self._input_edit.clear()
         self._btn_send.setEnabled(False)
         self.busy_changed.emit(True, "AI Assistant thinking...")
-        self._lbl_status.setText("Thinking...")
-        self._lbl_status.setStyleSheet(
-            "background-color: #0f172a; border: 1px solid #00f5d4; border-radius: 10px; "
-            "padding: 3px 8px; font-size: 11px; font-weight: 600; color: #00f5d4;"
-        )
+        self._start_thinking_animation()
 
         self._thread = QThread(self)
         self._worker = _AssistantTurnWorker(self._controller, msg, state_copy, cad_mesh)
@@ -275,6 +277,24 @@ class StudioAssistantDrawer(QWidget):
     # ------------------------------------------------------------------
     # Internal Helpers
     # ------------------------------------------------------------------
+    def _start_thinking_animation(self) -> None:
+        self._thinking_step = 0
+        self._lbl_status.setStyleSheet(
+            "background-color: #0f172a; border: 1px solid #00f5d4; border-radius: 10px; "
+            "padding: 3px 8px; font-size: 11px; font-weight: 600; color: #00f5d4;"
+        )
+        self._advance_thinking_dots()
+        self._thinking_timer.start()
+
+    def _stop_thinking_animation(self) -> None:
+        if self._thinking_timer.isActive():
+            self._thinking_timer.stop()
+
+    def _advance_thinking_dots(self) -> None:
+        dots = "." * ((self._thinking_step % 3) + 1)
+        self._lbl_status.setText(f"Thinking{dots}")
+        self._thinking_step += 1
+
     def _refresh_status_pill(self) -> None:
         if self._controller.server.is_available():
             label = f"Ready ({self._controller.server.active_model_label})"
@@ -302,6 +322,7 @@ class StudioAssistantDrawer(QWidget):
         self.generate_requested.emit()
 
     def _on_turn_finished(self, turn: AssistantTurnResult) -> None:
+        self._stop_thinking_animation()
         self._btn_send.setEnabled(True)
         self.busy_changed.emit(False, "Ready")
         self._refresh_status_pill()
@@ -326,6 +347,7 @@ class StudioAssistantDrawer(QWidget):
             self.generate_requested.emit()
 
     def _on_turn_failed(self, err: str) -> None:
+        self._stop_thinking_animation()
         self._btn_send.setEnabled(True)
         self.busy_changed.emit(False, "Ready")
         self._refresh_status_pill()

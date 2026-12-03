@@ -41,7 +41,8 @@ SECTION_HELP_DOCS: dict[str, tuple[str, str]] = {
               <li><b>Rotate:</b> Left-click and drag (Trackball orbit).</li>
               <li><b>Pan:</b> Middle-drag or <code>Shift</code> + Left-drag.</li>
               <li><b>Zoom:</b> Mouse wheel or Right-drag.</li>
-              <li><b>Views:</b> <code>1</code> Iso, <code>2</code> Top, <code>3</code> Front, <code>4</code> Side, <code>R</code> Reset camera, <code>Ctrl+P</code> Snapshot PNG.</li>
+              <li><b>Views:</b> Top-left 3D viewport bar (<code>1</code> Iso, <code>2</code> Top, <code>3</code> Front, <code>4</code> Side, <code>R</code> Reset camera), <code>Ctrl+P</code> Snapshot PNG, and <b>Bug Finder</b> to snip &amp; save feedback under <code>outputs/bug_reports/</code>.</li>
+              <li><b>Collapsible Setup:</b> Click any numbered section header on the left panel to expand or collapse it.</li>
             </ul>
             <div class="note">
               <b>Why Previews Stay Fast:</b> <b>2D Surface (Ultra-Sharp)</b> projects exact contours directly onto your CAD skin over an opaque gray backdrop, and <b>3D Flying Edges (Coarse)</b> caps previews at ~350k voxels. Full voxel density runs only on export.
@@ -93,7 +94,7 @@ SECTION_HELP_DOCS: dict[str, tuple[str, str]] = {
             <h3>3. 4-Way Sizing &amp; Calibration</h3>
             <p>All four lattice dimensions are mathematically coupled:</p>
             <ul>
-              <li><b>Drivers Dropdowns:</b> Both dropdowns can pick any of the four metrics. Until <b>two distinct drivers</b> are selected, all four inputs remain grayed out at studio defaults (<code>1.500 mm</code> cell, <code>0.800 mm</code> / 800 &micro;m pore, <code>0.330</code> SF, <code>0.500 mm</code> wall). Once two drivers are chosen, those two boxes unlock while the other two stay grayed out and autofill live.</li>
+              <li><b>Drivers Dropdowns:</b> <code>Unit Cell L</code> (<code>1.500 mm</code>) and <code>Solid Fraction</code> (<code>0.330</code>) are active by default while the other two boxes stay grayed out and autofill live. Pick any two distinct drivers to switch what you control directly.</li>
               <li><b>Unit Cell L (mm):</b> Periodic spatial repeat wavelength <code>L = 2&pi;/k</code>.</li>
               <li><b>Pore Size (MIS, mm):</b> Estimated Maximum Inscribed Sphere pore diameter inside the open void channels.</li>
               <li><b>Solid Fraction (0&ndash;1):</b> Volume fraction of solid material inside the lattice domain (e.g. <code>0.33</code> = 33% dense / 67% porous).</li>

@@ -10,6 +10,9 @@ Native PySide6 + VTK desktop studios, web apps, and headless user interfaces for
   - Full 7 TPMS (`Gyroid`, `Diamond`, `Schwarz-P`, `Schwarz-Diamond`, `Neovius`, `Lidinoid`, `Split-P`) + `Woodpile`, `"Generate Skin"` gate hiding/revealing internal-fillet shell options, always-on `exact_cad_trim=True`, flexible dual-driver 6-pair 4-way sizing calculator (`1.50 mm` cell / `33%` SF / `0.50 mm` wall / `800 um` pore defaults, unchosen inputs grayed out and autofilled) + Nyquist auto-resolution, and 1-click LUT/Newton calibration (`Calibrate Exact`).
   - Unified Grading Mode Selector (`Uniform`, `Linear / Radial Ramp`, `Multi-Knot Control Table` supporting Normalized SDF Blend and Jacobian Phase Integration, `Piecewise Discrete Bands`) + optional Surface Textures & Explicit Micropillars.
   - Non-destructive in-memory CAD repair, origin centering, sequential batch recipe queue (`Run Batch Queue...` & CLI `--recipe`/`--batch`), JSON recipe save/load, automatic parameter manifests (`outputs/App outputs/YYYY-MM-DD/`), and full-resolution Flying Edges watertight `.stl` / `.3mf` export. See [docs/IMPLICIT_STUDIO_GUIDE.md](../../docs/IMPLICIT_STUDIO_GUIDE.md).
+  - Collapsible left-dock accordion (`Box 1` open by default, `Boxes 2–5` collapsed), mouse-wheel value guard across combo/spin/slider controls, top-left viewport camera bar, bottom activity loading bar, and **Bug Finder** snip-and-comment reporter (`graphite/ui/bug_finder.py`).
+  - Post-generation **Aristo Stress (FEA)** tab (`graphite/ui/aristo_studio_tab.py`) with pure-VTK Bambu-style **Surface Picker** (`graphite/ui/surface_picker_dialog.py`), `Fast 1x` / `Robust 4x` Tet4 stress analysis, 3D $P_{99}$-normalized stress heatmap, and **Live Cutaway** solid cross-section caps.
+  - Optional collapsible right-side **AI Lattice Assistant** drawer (`graphite/ui/assistant_drawer.py`, `graphite/ui/studio_assistant.py`) powered by offline `llama-server.exe` (`Qwen2.5-3B-Instruct`, `--no-ai` to disable) with BM25 help-search fallback.
 - Interactive Trame + PyVista 3D Studio application (`graphite/ui/trame_app.py`, accessible via `python -m graphite.ui --legacy-trame`).
 - Interactive Trame + PyVista Real-Space 3D Popup (`graphite/ui/neighborhood_trame_popup.py`):
   - Real-space 3D mouse trackball rotation, zoom, and pan via `plotter_ui(mode="server")`.
@@ -61,7 +64,7 @@ Native PySide6 + VTK desktop studios, web apps, and headless user interfaces for
 
 ## Mix-and-match
 
-- Consumes `graphite/implicit/conformal.py` and `graphite/implicit/field_driven.py` for full 3D implicit lattice volume meshing.
+- Consumes `graphite/implicit/conformal.py`, `graphite/implicit/grading.py`, and `graphite/implicit/piecewise.py` for full 3D implicit lattice volume meshing.
 - Consumes `graphite/explicit/conformal_generator.py` and `graphite/explicit/a15_conformal.py` for full 3D explicit conformal meshing.
 - Consumes `graphite/explicit/sizing_solver.py` for analytical density and strut radius calibration.
 - Consumes `graphite/io/mesh_export.py` for dual STL and 3MF container export with manifold verification.

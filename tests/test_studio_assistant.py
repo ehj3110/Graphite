@@ -203,8 +203,15 @@ def test_studio_window_assistant_drawer_and_tab_visibility() -> None:
         win._tabs.setCurrentIndex(0)
         assert win._assistant_dock.isVisible()
 
-        # Pause for heavy task works cleanly
+        # Pause for heavy task works cleanly & Thinking... animation cycles cleanly
+        win._assistant_drawer._start_thinking_animation()
+        assert win._assistant_drawer._lbl_status.text() == "Thinking."
+        win._assistant_drawer._advance_thinking_dots()
+        assert win._assistant_drawer._lbl_status.text() == "Thinking.."
+        win._assistant_drawer._advance_thinking_dots()
+        assert win._assistant_drawer._lbl_status.text() == "Thinking..."
         win._assistant_drawer.pause_for_heavy_task("Unit test")
+        assert not win._assistant_drawer._thinking_timer.isActive()
     finally:
         win.close()
         win.deleteLater()
