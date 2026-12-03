@@ -15,9 +15,10 @@ import sys
 from typing import Any
 
 import numpy as np
-from PySide6.QtCore import QBuffer, QIODevice, QObject, QPoint, QPointF, QRectF, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QBuffer, QEvent, QIODevice, QObject, QPoint, QPointF, QRectF, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QAction, QColor, QDesktopServices, QFont, QImage, QKeySequence, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QComboBox,
@@ -41,6 +42,7 @@ from PySide6.QtWidgets import (
     QSlider,
     QSplitter,
     QStackedWidget,
+    QStatusBar,
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -90,6 +92,7 @@ from graphite.ui.implicit_state import (
 )
 from graphite.ui.aristo_studio_tab import AristoStudioTab
 from graphite.ui.assistant_drawer import StudioAssistantDrawer
+from graphite.ui.bug_finder import run_bug_finder_workflow
 from graphite.ui.studio_assistant import validate_and_apply_state_patch
 from graphite.ui.implicit_vtk_scene import (
     ImplicitVtkScene,
@@ -226,15 +229,31 @@ QTabBar::tab {
     background-color: #0f172a;
     color: #94a3b8;
     padding: 6px 14px;
-    border: 1px solid #1e293b;
+    border: 1px solid #334155;
     border-bottom: none;
     border-top-left-radius: 4px;
     border-top-right-radius: 4px;
 }
+QTabBar::tab:hover:!selected:!disabled {
+    background-color: #1e293b;
+    color: #e2e8f0;
+}
 QTabBar::tab:selected {
     background-color: #1e293b;
     color: #00f5d4;
+    border-top: 2px solid #00f5d4;
     font-weight: 600;
+}
+QTabBar::tab:disabled {
+    background-color: #070a12;
+    color: #334155;
+    border: 1px solid #111827;
+    border-bottom: none;
+}
+QStatusBar {
+    background-color: #0f172a;
+    color: #94a3b8;
+    border-top: 1px solid #1e293b;
 }
 QToolBar {
     background-color: #0f172a;
@@ -276,6 +295,24 @@ QCheckBox::indicator:checked, QRadioButton::indicator:checked {
 """
 
 
+class _NoWheelEventFilter(QObject):
+    """Ignore mouse wheel events on value controls so scrolling scrolls the dock."""
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:
+        if event.type() == QEvent.Wheel:
+            event.ignore()
+            return True
+        return super().eventFilter(obj, event)
+
+
+def install_no_wheel_recursively(root: QWidget, filt: QObject) -> None:
+    """Install wheel-ignoring event filter on all combo/spin/slider descendants."""
+    for cls in (QComboBox, QAbstractSpinBox, QSlider):
+        for w in root.findChildren(cls):
+            w.setFocusPolicy(Qt.StrongFocus)
+            w.installEventFilter(filt)
+
+
 class _NoWheelDoubleSpinBox(QDoubleSpinBox):
     """Spinbox that ignores mouse wheel events to preserve smooth dock scrolling."""
 
@@ -284,10 +321,31 @@ class _NoWheelDoubleSpinBox(QDoubleSpinBox):
 
 
 class _HelpGroupBox(QGroupBox):
-    """GroupBox with a compact floating '?' button aligned in the header bar."""
+    """GroupBox with a compact floating '?' button and optional accordion collapse."""
 
-    def __init__(self, title: str, on_help_clicked, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        title: str,
+        on_help_clicked,
+        parent: QWidget | None = None,
+        *,
+        collapsible: bool = False,
+        expanded: bool = True,
+    ) -> None:
         super().__init__(title, parent)
+        self._base_title = title
+        self._collapsible = bool(collapsible)
+        self._expanded = bool(expanded)
+        self.content_widget: QWidget = self
+
+        if self._collapsible:
+            outer = QVBoxLayout(self)
+            outer.setContentsMargins(2, 2, 2, 2)
+            outer.setSpacing(0)
+            self.content_widget = QWidget(self)
+            outer.addWidget(self.content_widget)
+            self.set_expanded(self._expanded)
+
         self.help_btn = QPushButton("?", self)
         self.help_btn.setObjectName("helpBtn")
         self.help_btn.setFixedSize(20, 20)
@@ -295,6 +353,28 @@ class _HelpGroupBox(QGroupBox):
         self.help_btn.setToolTip("Show section guide & parameter definitions")
         self.help_btn.clicked.connect(on_help_clicked)
         self.help_btn.raise_()
+
+    def is_expanded(self) -> bool:
+        return self._expanded
+
+    def set_expanded(self, expanded: bool) -> None:
+        self._expanded = bool(expanded)
+        if self._collapsible:
+            self.content_widget.setVisible(self._expanded)
+            prefix = "\u25be " if self._expanded else "\u25b8 "
+            self.setTitle(f"{prefix}{self._base_title}")
+
+    def mousePressEvent(self, event) -> None:
+        if (
+            self._collapsible
+            and event.button() == Qt.LeftButton
+            and event.position().y() <= 26
+            and not self.help_btn.geometry().contains(event.position().toPoint())
+        ):
+            self.set_expanded(not self._expanded)
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
@@ -589,6 +669,7 @@ class ImplicitStudioWindow(QMainWindow):
         self._vtk_initialized = False
         self._cut_dragging = False
         self._help_boxes: dict[str, _HelpGroupBox] = {}
+        self._no_wheel_filter = _NoWheelEventFilter(self)
 
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
@@ -611,7 +692,9 @@ class ImplicitStudioWindow(QMainWindow):
         self._build_right_dock()
         if self._enable_ai:
             self._build_assistant_dock()
+        self._build_statusbar()
         self._bind_shortcuts()
+        install_no_wheel_recursively(self, self._no_wheel_filter)
 
         self._sync_widgets_from_state()
         self._rebuild_cad_and_refresh()
@@ -628,18 +711,6 @@ class ImplicitStudioWindow(QMainWindow):
         self._viewport_toolbar = tb
         self.addToolBar(Qt.TopToolBarArea, tb)
 
-        for label, preset in (
-            ("Iso (1)", "iso"),
-            ("Top (2)", "top"),
-            ("Front (3)", "front"),
-            ("Side (4)", "side"),
-            ("Reset (R)", "reset"),
-        ):
-            btn = QPushButton(label)
-            btn.clicked.connect(lambda _checked=False, p=preset: self._set_camera(p))
-            tb.addWidget(btn)
-
-        tb.addSeparator()
         tb.addWidget(QLabel(" Preview: "))
         self._combo_preview_mode = QComboBox()
         self._combo_preview_mode.addItems(list(PREVIEW_MODES))
@@ -696,6 +767,11 @@ class ImplicitStudioWindow(QMainWindow):
         self._btn_snapshot.clicked.connect(self._on_snapshot_clicked)
         tb.addWidget(self._btn_snapshot)
 
+        self._btn_bug_finder = QPushButton("Bug Finder")
+        self._btn_bug_finder.setToolTip("Snip a region of the window and save a bug report with comments")
+        self._btn_bug_finder.clicked.connect(self._on_bug_finder_clicked)
+        tb.addWidget(self._btn_bug_finder)
+
         self._btn_how_to_use = QPushButton("How to Use (?)")
         self._btn_how_to_use.setObjectName("accentBtn")
         self._btn_how_to_use.setToolTip("Open Graphite Implicit Studio quick-start workflow & shortcuts")
@@ -718,6 +794,31 @@ class ImplicitStudioWindow(QMainWindow):
         vtk_container = QWidget()
         vtk_layout = QVBoxLayout(vtk_container)
         vtk_layout.setContentsMargins(0, 0, 0, 0)
+        vtk_layout.setSpacing(0)
+
+        self._vtk_view_bar = QWidget(vtk_container)
+        self._vtk_view_bar.setStyleSheet(
+            "QWidget { background-color: #0b111e; border-bottom: 1px solid #1e293b; }"
+            "QPushButton { background-color: #0f172a; border: 1px solid #334155; border-radius: 3px; "
+            "padding: 2px 8px; font-size: 11px; color: #cbd5e1; }"
+            "QPushButton:hover { border-color: #00f5d4; color: #00f5d4; }"
+        )
+        vbar_h = QHBoxLayout(self._vtk_view_bar)
+        vbar_h.setContentsMargins(6, 4, 6, 4)
+        vbar_h.setSpacing(4)
+        for label, preset in (
+            ("Iso (1)", "iso"),
+            ("Top (2)", "top"),
+            ("Front (3)", "front"),
+            ("Side (4)", "side"),
+            ("Reset (R)", "reset"),
+        ):
+            btn = QPushButton(label)
+            btn.clicked.connect(lambda _checked=False, p=preset: self._set_camera(p))
+            vbar_h.addWidget(btn)
+        vbar_h.addStretch(1)
+        vtk_layout.addWidget(self._vtk_view_bar)
+
         self._vtk_widget: QVTKRenderWindowInteractor | None = None
         self._renderer: vtk.vtkRenderer | None = None
         self._scene: ImplicitVtkScene | None = None
@@ -727,11 +828,11 @@ class ImplicitStudioWindow(QMainWindow):
             self._renderer = vtk.vtkRenderer()
             self._vtk_widget.GetRenderWindow().AddRenderer(self._renderer)
             self._scene = ImplicitVtkScene(self._renderer)
-            vtk_layout.addWidget(self._vtk_widget)
+            vtk_layout.addWidget(self._vtk_widget, 1)
         else:
             placeholder = QLabel("VTK Viewport disabled (headless test mode)")
             placeholder.setAlignment(Qt.AlignCenter)
-            vtk_layout.addWidget(placeholder)
+            vtk_layout.addWidget(placeholder, 1)
 
         self._tabs.addTab(vtk_container, "3D Studio Viewport")
 
@@ -812,24 +913,38 @@ class ImplicitStudioWindow(QMainWindow):
         self._aristo_tab.snapshot_requested.connect(self._on_snapshot_clicked)
         self._aristo_tab.analysis_started.connect(
             lambda: (
+                self._set_busy(True, "Running Aristo FEA stress analysis..."),
                 self._assistant_drawer.pause_for_heavy_task("Aristo FEA")
                 if hasattr(self, "_assistant_drawer")
-                else None
+                else None,
             )
         )
+        self._aristo_tab.analysis_finished.connect(lambda: self._set_busy(False, "Ready"))
         self._aristo_tab.log_message.connect(self._log)
         self._aristo_stale_banner = self._aristo_tab.stale_banner
         self._lbl_aristo_stl = self._aristo_tab.lbl_stl
         self._lbl_aristo_bc_summary = self._aristo_tab.lbl_bc_summary
         self._btn_pick_aristo_bc = self._aristo_tab.btn_pick
-        self._tabs.addTab(self._aristo_tab, "Aristo Stress (FEA)")
+        self._tabs.addTab(self._aristo_tab, "\u2715 Aristo Stress (FEA)")
 
         self._tabs.setTabEnabled(2, False)
         self._tabs.setTabToolTip(2, "Generate Production Lattice (.stl) first to unlock Aristo FEA")
         self._tabs.currentChanged.connect(self._on_tab_changed)
 
-    def _make_help_group(self, section_key: str, title: str) -> _HelpGroupBox:
-        grp = _HelpGroupBox(title, lambda _checked=False, k=section_key: self._show_help_popup(k))
+    def _make_help_group(
+        self,
+        section_key: str,
+        title: str,
+        *,
+        collapsible: bool = False,
+        expanded: bool = True,
+    ) -> _HelpGroupBox:
+        grp = _HelpGroupBox(
+            title,
+            lambda _checked=False, k=section_key: self._show_help_popup(k),
+            collapsible=collapsible,
+            expanded=expanded,
+        )
         self._help_boxes[section_key] = grp
         return grp
 
@@ -857,8 +972,13 @@ class ImplicitStudioWindow(QMainWindow):
         layout.setSpacing(6)
 
         # 1. CAD Geometry & Health
-        grp_cad = self._make_help_group("cad_geometry", "1. CAD Geometry && Health")
-        cad_v = QVBoxLayout(grp_cad)
+        grp_cad = self._make_help_group(
+            "cad_geometry",
+            "1. CAD Geometry && Health",
+            collapsible=True,
+            expanded=True,
+        )
+        cad_v = QVBoxLayout(grp_cad.content_widget)
 
         src_row = QHBoxLayout()
         self._rb_prim = QRadioButton("Primitive")
@@ -925,8 +1045,13 @@ class ImplicitStudioWindow(QMainWindow):
         layout.addWidget(grp_cad)
 
         # 2. Architecture & Shelling
-        grp_arch = self._make_help_group("architecture_shelling", "2. Architecture && Shelling")
-        arch_form = QFormLayout(grp_arch)
+        grp_arch = self._make_help_group(
+            "architecture_shelling",
+            "2. Architecture && Shelling",
+            collapsible=True,
+            expanded=False,
+        )
+        arch_form = QFormLayout(grp_arch.content_widget)
         self._combo_arch = QComboBox()
         self._combo_arch.addItems(list(ALL_ARCHITECTURES))
         self._combo_arch.currentIndexChanged.connect(self._on_arch_changed)
@@ -965,8 +1090,13 @@ class ImplicitStudioWindow(QMainWindow):
         layout.addWidget(grp_arch)
 
         # 3. 4-Way Sizing & Resolution
-        grp_size = self._make_help_group("four_way_sizing", "3. 4-Way Sizing && Calibration")
-        size_form = QFormLayout(grp_size)
+        grp_size = self._make_help_group(
+            "four_way_sizing",
+            "3. 4-Way Sizing && Calibration",
+            collapsible=True,
+            expanded=False,
+        )
+        size_form = QFormLayout(grp_size.content_widget)
 
         drv_row = QHBoxLayout()
         self._combo_size_drv = QComboBox()
@@ -1012,8 +1142,13 @@ class ImplicitStudioWindow(QMainWindow):
         layout.addWidget(grp_size)
 
         # 4. Unified Functional Grading Mode
-        grp_grade = self._make_help_group("functional_grading", "4. Unified Functional Grading")
-        grade_v = QVBoxLayout(grp_grade)
+        grp_grade = self._make_help_group(
+            "functional_grading",
+            "4. Unified Functional Grading",
+            collapsible=True,
+            expanded=False,
+        )
+        grade_v = QVBoxLayout(grp_grade.content_widget)
 
         preset_row = QHBoxLayout()
         self._combo_preset = QComboBox()
@@ -1145,8 +1280,13 @@ class ImplicitStudioWindow(QMainWindow):
         layout.addWidget(grp_grade)
 
         # 5. Surface Micro-Features
-        grp_micro = self._make_help_group("micro_features", "5. Surface Micro-Features (Optional)")
-        micro_v = QVBoxLayout(grp_micro)
+        grp_micro = self._make_help_group(
+            "micro_features",
+            "5. Surface Micro-Features (Optional)",
+            collapsible=True,
+            expanded=False,
+        )
+        micro_v = QVBoxLayout(grp_micro.content_widget)
 
         self._chk_tex = QCheckBox("Enable Procedural Surface Texture")
         self._chk_tex.toggled.connect(self._on_generic_param_changed)
@@ -1351,6 +1491,7 @@ class ImplicitStudioWindow(QMainWindow):
         self._assistant_drawer.set_state_provider(lambda: (self.state, self._cad_mesh))
         self._assistant_drawer.state_patch_requested.connect(self._on_assistant_state_patch)
         self._assistant_drawer.generate_requested.connect(self._on_generate_clicked)
+        self._assistant_drawer.busy_changed.connect(self._set_busy)
         self._assistant_drawer.log_message.connect(self._log)
 
         dock.setWidget(self._assistant_drawer)
@@ -1389,6 +1530,35 @@ class ImplicitStudioWindow(QMainWindow):
         self._assistant_drawer.append_applied_summary(res.applied, res.warnings)
         if res.applied:
             self._log(f"AI Assistant updated: {', '.join(res.applied.keys())}")
+
+    def _build_statusbar(self) -> None:
+        sb = QStatusBar(self)
+        sb.setSizeGripEnabled(False)
+        self._status_lbl = QLabel("Ready")
+        self._status_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; padding-left: 6px;")
+        self._status_busy_bar = QProgressBar()
+        self._status_busy_bar.setFixedSize(160, 12)
+        self._status_busy_bar.setTextVisible(False)
+        self._status_busy_bar.setRange(0, 100)
+        self._status_busy_bar.setValue(0)
+        self._status_busy_bar.setVisible(False)
+        sb.addWidget(self._status_lbl, 1)
+        sb.addPermanentWidget(self._status_busy_bar)
+        self.setStatusBar(sb)
+
+    def _set_busy(self, active: bool, message: str = "Ready") -> None:
+        if not hasattr(self, "_status_lbl") or not hasattr(self, "_status_busy_bar"):
+            return
+        self._status_lbl.setText(message)
+        if active:
+            self._status_lbl.setStyleSheet("color: #00f5d4; font-size: 11px; font-weight: 600; padding-left: 6px;")
+            self._status_busy_bar.setRange(0, 0)
+            self._status_busy_bar.setVisible(True)
+        else:
+            self._status_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; padding-left: 6px;")
+            self._status_busy_bar.setRange(0, 100)
+            self._status_busy_bar.setValue(0)
+            self._status_busy_bar.setVisible(False)
 
     def _make_spin(
         self,
@@ -2058,31 +2228,35 @@ class ImplicitStudioWindow(QMainWindow):
     def refresh_visual_previews(self, *, reset_cam: bool = False) -> None:
         if self._cad_mesh is None:
             return
-        if self._scene is not None and self._chk_footprint.isChecked():
-            try:
-                fp_poly = build_surface_footprint_polydata(self.state, self._cad_mesh)
-                self._scene.set_surface_footprint(fp_poly)
-                self._scene.set_cutaway_cap(self.state, self._cad_mesh)
-                if self.state.enable_micropillars:
-                    pil_poly = build_micropillar_preview_polydata(
-                        self.state,
-                        self._cad_mesh,
-                        footprint_poly=fp_poly,
-                    )
-                    self._scene.set_micropillar_preview(pil_poly)
-                else:
-                    self._scene.set_micropillar_preview(None)
+        self._set_busy(True, "Updating 3D preview...")
+        try:
+            if self._scene is not None and self._chk_footprint.isChecked():
+                try:
+                    fp_poly = build_surface_footprint_polydata(self.state, self._cad_mesh)
+                    self._scene.set_surface_footprint(fp_poly)
+                    self._scene.set_cutaway_cap(self.state, self._cad_mesh)
+                    if self.state.enable_micropillars:
+                        pil_poly = build_micropillar_preview_polydata(
+                            self.state,
+                            self._cad_mesh,
+                            footprint_poly=fp_poly,
+                        )
+                        self._scene.set_micropillar_preview(pil_poly)
+                    else:
+                        self._scene.set_micropillar_preview(None)
+                    self._scene.update_corner_hud(self._format_viewport_hud())
+                    if reset_cam:
+                        self._scene.set_camera_preset("iso")
+                    self._render_vtk()
+                except Exception as exc:
+                    self._log(f"Preview update skipped: {exc}")
+            elif self._scene is not None:
                 self._scene.update_corner_hud(self._format_viewport_hud())
-                if reset_cam:
-                    self._scene.set_camera_preset("iso")
                 self._render_vtk()
-            except Exception as exc:
-                self._log(f"Preview update skipped: {exc}")
-        elif self._scene is not None:
-            self._scene.update_corner_hud(self._format_viewport_hud())
-            self._render_vtk()
-        if self._tabs.currentIndex() == 1:
-            self._refresh_slice_tab()
+            if self._tabs.currentIndex() == 1:
+                self._refresh_slice_tab()
+        finally:
+            self._set_busy(False, "Ready")
 
     def _render_vtk(self) -> None:
         if self._vtk_widget is not None:
@@ -2275,6 +2449,7 @@ class ImplicitStudioWindow(QMainWindow):
         self._pull_state_from_widgets()
         self._btn_calibrate.setEnabled(False)
         self._lbl_cal_status.setText("Running exact LUT + Newton calibration...")
+        self._set_busy(True, "Calibrating TPMS pore size...")
 
         self._cal_thread = QThread(self)
         worker = _CalibrationWorker(self.state)
@@ -2289,6 +2464,7 @@ class ImplicitStudioWindow(QMainWindow):
         self._cal_thread.start()
 
     def _on_calibration_finished(self, out: CalibrationOutcome) -> None:
+        self._set_busy(False, "Ready")
         self._btn_calibrate.setEnabled(True)
         self._updating_ui = True
         try:
@@ -2323,6 +2499,7 @@ class ImplicitStudioWindow(QMainWindow):
         self.refresh_visual_previews()
 
     def _on_calibration_failed(self, err: str) -> None:
+        self._set_busy(False, "Ready")
         self._btn_calibrate.setEnabled(True)
         self._lbl_cal_status.setText(f"Calibration failed: {err}")
         self._lbl_cal_status.setStyleSheet("color: #f87171;")
@@ -2336,6 +2513,7 @@ class ImplicitStudioWindow(QMainWindow):
         self._pull_state_from_widgets()
         self._btn_generate.setEnabled(False)
         self._progress.setValue(0)
+        self._set_busy(True, "Generating production lattice & exporting...")
         self._log("=== Starting Production Implicit Generation ===")
 
         self._gen_thread = QThread(self)
@@ -2355,6 +2533,7 @@ class ImplicitStudioWindow(QMainWindow):
         self._log(f"[{pct:3d}%] {msg}")
 
     def _on_gen_finished(self, res: GenerationResult) -> None:
+        self._set_busy(False, "Ready")
         self._btn_generate.setEnabled(True)
         self._last_result = res
         self._generated_mesh = res.mesh
@@ -2391,6 +2570,7 @@ class ImplicitStudioWindow(QMainWindow):
             stl_txt = f"Exported Mesh: {self._exported_stl_path.name} ({faces:,} faces)"
             self._lbl_aristo_stl.setText(stl_txt)
             self._tabs.setTabEnabled(2, True)
+            self._tabs.setTabText(2, "Aristo Stress (FEA)")
             self._tabs.setTabToolTip(2, "Run normalized Aristo FEA stress concentration analysis")
             self._refresh_sim_bc_summaries()
             self._sync_aristo_tab_context()
@@ -2405,6 +2585,7 @@ class ImplicitStudioWindow(QMainWindow):
                 self._log("3D mesh inspection toggle is OFF — exported to disk cleanly.")
 
     def _on_gen_failed(self, err: str) -> None:
+        self._set_busy(False, "Ready")
         self._btn_generate.setEnabled(True)
         self._progress.setValue(0)
         self._log(f"ERROR (Generation): {err}")
@@ -2454,6 +2635,7 @@ class ImplicitStudioWindow(QMainWindow):
             return
         self._btn_generate.setEnabled(False)
         self._progress.setValue(0)
+        self._set_busy(True, f"Running batch queue ({len(paths)} recipe(s))...")
         self._log(f"Starting batch queue ({len(paths)} recipe(s))...")
 
         self._batch_thread = QThread(self)
@@ -2469,6 +2651,7 @@ class ImplicitStudioWindow(QMainWindow):
         self._batch_thread.start()
 
     def _on_batch_finished(self, results: list[tuple[Path, GenerationResult]]) -> None:
+        self._set_busy(False, "Ready")
         self._btn_generate.setEnabled(True)
         self._progress.setValue(100)
         if results:
@@ -2482,6 +2665,14 @@ class ImplicitStudioWindow(QMainWindow):
             self._lbl_export_summary.setText(f"Batch Complete ({len(results)} jobs):\n{lines}")
             self._lbl_export_summary.setStyleSheet("font-family: Consolas, monospace; color: #34d399;")
             self._log(f"Batch queue finished ({len(results)} jobs).")
+
+    def _bug_reports_root(self) -> Path:
+        return DEFAULT_OUTPUT_ROOT.parent / "bug_reports"
+
+    def _on_bug_finder_clicked(self) -> None:
+        saved = run_bug_finder_workflow(self)
+        if saved is not None:
+            self._log(f"Saved bug report: {saved}")
 
     def _on_snapshot_clicked(self) -> None:
         snap_dir = DEFAULT_OUTPUT_ROOT.parent / "implicit_studio" / "snapshots"
@@ -2516,8 +2707,8 @@ class ImplicitStudioWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Remote Review Capture & Qt Lifecycle
     # ------------------------------------------------------------------
-    def capture_window_png(self, output_path: str | Path) -> Path:
-        """Capture full Qt studio window compositing live VTK OpenGL framebuffer."""
+    def capture_window_image(self):
+        """Capture full Qt studio window compositing live VTK OpenGL framebuffer as PIL Image."""
         import io
         from PIL import Image
 
@@ -2569,9 +2760,13 @@ class ImplicitStudioWindow(QMainWindow):
                     (int(round(top_left.x() * dpr)), int(round(top_left.y() * dpr))),
                 )
 
+        return win_img.convert("RGB")
+
+    def capture_window_png(self, output_path: str | Path) -> Path:
+        """Capture full Qt studio window compositing live VTK OpenGL framebuffer."""
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
-        win_img.convert("RGB").save(out)
+        self.capture_window_image().save(out)
         return out
 
     def showEvent(self, event) -> None:

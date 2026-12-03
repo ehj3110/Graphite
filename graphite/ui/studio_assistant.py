@@ -669,6 +669,8 @@ class LocalLlamaServer:
             str(self._threads),
             "--ctx-size",
             str(self._ctx_size),
+            "--cache-reuse",
+            "256",
             "--n-gpu-layers",
             "0",
         ]
@@ -705,7 +707,7 @@ class LocalLlamaServer:
             {
                 "messages": messages,
                 "temperature": 0.2,
-                "max_tokens": 384,
+                "max_tokens": 220,
                 "response_format": {
                     "type": "json_schema",
                     "json_schema": {"name": "studio_turn", "schema": ASSISTANT_JSON_SCHEMA},

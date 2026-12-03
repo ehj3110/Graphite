@@ -63,6 +63,7 @@ class StudioAssistantDrawer(QWidget):
 
     state_patch_requested = Signal(dict)
     generate_requested = Signal()
+    busy_changed = Signal(bool, str)
     log_message = Signal(str)
 
     def __init__(
@@ -232,6 +233,7 @@ class StudioAssistantDrawer(QWidget):
         self._append_user_message(msg)
         self._input_edit.clear()
         self._btn_send.setEnabled(False)
+        self.busy_changed.emit(True, "AI Assistant thinking...")
         self._lbl_status.setText("Thinking...")
         self._lbl_status.setStyleSheet(
             "background-color: #0f172a; border: 1px solid #00f5d4; border-radius: 10px; "
@@ -301,6 +303,7 @@ class StudioAssistantDrawer(QWidget):
 
     def _on_turn_finished(self, turn: AssistantTurnResult) -> None:
         self._btn_send.setEnabled(True)
+        self.busy_changed.emit(False, "Ready")
         self._refresh_status_pill()
         self._handle_turn_result(turn)
 
@@ -324,6 +327,7 @@ class StudioAssistantDrawer(QWidget):
 
     def _on_turn_failed(self, err: str) -> None:
         self._btn_send.setEnabled(True)
+        self.busy_changed.emit(False, "Ready")
         self._refresh_status_pill()
         self._append_system_note(f"Assistant error: {err}")
 

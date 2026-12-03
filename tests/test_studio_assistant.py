@@ -216,3 +216,80 @@ def test_studio_window_assistant_drawer_and_tab_visibility() -> None:
     finally:
         win_no_ai.close()
         win_no_ai.deleteLater()
+
+
+def test_ux_polish_accordion_wheel_tabs_statusbar_and_bug_finder(tmp_path) -> None:
+    from PIL import Image
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QWheelEvent
+
+    from graphite.ui.bug_finder import save_bug_report
+
+    _ensure_qapp()
+    win = ImplicitStudioWindow(enable_vtk=False)
+    win.show()
+    QApplication.processEvents()
+    try:
+        # 1. Collapsible Lattice Setup: Box 1 open, Boxes 2-5 collapsed
+        assert win._help_boxes["cad_geometry"].is_expanded() is True
+        for k in ("architecture_shelling", "four_way_sizing", "functional_grading", "micro_features"):
+            assert win._help_boxes[k].is_expanded() is False
+        win._help_boxes["four_way_sizing"].set_expanded(True)
+        assert win._help_boxes["four_way_sizing"].is_expanded() is True
+
+        # 2. Default Box 3 drivers: unit_cell & solid_fraction
+        assert win.state.size_driver == "unit_cell"
+        assert win.state.density_driver == "solid_fraction"
+        assert win._combo_size_drv.currentData() == "unit_cell"
+        assert win._combo_density_drv.currentData() == "solid_fraction"
+
+        # 3. Wheel events do not change combo/spin/slider values
+        old_arch = win._combo_arch.currentIndex()
+        old_L = win._spin_L.value()
+        old_cut = win._slider_cut.value()
+        for w in (win._combo_arch, win._spin_L, win._slider_cut):
+            ev = QWheelEvent(
+                QPointF(5, 5),
+                QPointF(5, 5),
+                w.pos(),
+                w.pos(),
+                Qt.NoButton,
+                Qt.NoModifier,
+                Qt.ScrollUpdate,
+                False,
+            )
+            QApplication.sendEvent(w, ev)
+        assert win._combo_arch.currentIndex() == old_arch
+        assert win._spin_L.value() == old_L
+        assert win._slider_cut.value() == old_cut
+
+        # 4. Tab 2 disabled indicator & Tab 0 viewport camera bar
+        assert not win._tabs.isTabEnabled(2)
+        assert win._tabs.tabText(2).startswith("\u2715")
+        assert win._vtk_view_bar.parentWidget() is win._tabs.widget(0)
+
+        # 5. Bottom loading status bar
+        win._set_busy(True, "Calculating...")
+        assert win._status_busy_bar.isVisible()
+        win._set_busy(False, "Ready")
+        assert not win._status_busy_bar.isVisible()
+    finally:
+        win.close()
+        win.deleteLater()
+
+    # 6. Bug Finder save_bug_report
+    img = Image.new("RGB", (320, 200), (12, 24, 36))
+    out_dir = save_bug_report(
+        tmp_path / "bug_reports",
+        full_image=img,
+        snip_rect=(20, 30, 100, 80),
+        comment="Button text looks clipped",
+        category="UI Polish",
+        active_tab="3D Studio Viewport",
+        state_dict={"lattice_type": "Gyroid"},
+    )
+    assert (out_dir / "full_window.png").is_file()
+    assert (out_dir / "snip.png").is_file()
+    assert (out_dir / "report.json").is_file()
+    with Image.open(out_dir / "snip.png") as snip:
+        assert snip.size == (100, 80)

@@ -424,8 +424,8 @@ class ImplicitStudioState:
     rotation_z_deg: float = 0.0
 
     # 4-Way Sizing & Resolution
-    size_driver: str = ""
-    density_driver: str = ""
+    size_driver: str = "unit_cell"
+    density_driver: str = "solid_fraction"
     pore_size_mm: float = 0.80
     unit_cell_size_mm: float = 1.50
     solid_fraction: float = 0.33

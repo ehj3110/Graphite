@@ -53,8 +53,8 @@ def test_state_recipe_roundtrip_and_presets(tmp_path: Path) -> None:
     assert sig.parameters["exact_cad_trim"].default is True
 
     dflt = ImplicitStudioState()
-    assert dflt.size_driver == ""
-    assert dflt.density_driver == ""
+    assert dflt.size_driver == "unit_cell"
+    assert dflt.density_driver == "solid_fraction"
     assert dflt.unit_cell_size_mm == pytest.approx(1.50, abs=1e-6)
     assert dflt.solid_fraction == pytest.approx(0.33, abs=1e-6)
     assert dflt.wall_thickness_mm == pytest.approx(0.50, abs=1e-6)
@@ -260,20 +260,19 @@ def test_offscreen_qt_window_wiring() -> None:
         assert win._skin_options_widget.isHidden() is True
         assert win.state.export_mode == "core"
 
-        # Verify 4-way spinboxes start disabled until 2 distinct drivers are chosen
+        # Verify default Box 3 drivers: unit_cell & solid_fraction
         assert win._spin_L.value() == pytest.approx(1.50, abs=1e-4)
-        assert win._spin_pore.value() == pytest.approx(0.80, abs=1e-4)
         assert win._spin_sf.value() == pytest.approx(0.33, abs=1e-4)
-        assert win._spin_wall.value() == pytest.approx(0.50, abs=1e-4)
-        for sp in (win._spin_L, win._spin_pore, win._spin_sf, win._spin_wall):
-            assert sp.isEnabled() is False
+        assert win._spin_L.isEnabled() is True
+        assert win._spin_sf.isEnabled() is True
+        assert win._spin_pore.isEnabled() is False
+        assert win._spin_wall.isEnabled() is False
 
-        win._combo_size_drv.setCurrentIndex(win._combo_size_drv.findData("unit_cell"))
-        # Still 1 driver chosen -> all 4 remain disabled
-        assert win._spin_L.isEnabled() is False
-        # Duplicate selection in Driver 2 clears Driver 1 cleanly
+        # Duplicate selection in Driver 2 clears Driver 1 cleanly -> all 4 disabled
         win._combo_density_drv.setCurrentIndex(win._combo_density_drv.findData("unit_cell"))
         assert win._combo_size_drv.currentData() == ""
+        for sp in (win._spin_L, win._spin_pore, win._spin_sf, win._spin_wall):
+            assert sp.isEnabled() is False
         # Pick distinct drivers: unit_cell + wall_thickness
         win._combo_size_drv.setCurrentIndex(win._combo_size_drv.findData("unit_cell"))
         win._combo_density_drv.setCurrentIndex(win._combo_density_drv.findData("wall_thickness"))

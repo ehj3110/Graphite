@@ -171,6 +171,7 @@ class AristoStudioTab(QWidget):
     help_requested = Signal()
     snapshot_requested = Signal()
     analysis_started = Signal()
+    analysis_finished = Signal()
     log_message = Signal(str)
 
     def __init__(
@@ -799,6 +800,7 @@ class AristoStudioTab(QWidget):
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self._log("Aristo FEA cancellation requested.")
+        self.analysis_finished.emit()
 
     def _on_solve_finished(self, result: AristoResult, elapsed_s: float) -> None:
         self.btn_run.setEnabled(True)
@@ -806,6 +808,7 @@ class AristoStudioTab(QWidget):
         self.progress.setRange(0, 100)
         self.progress.setValue(100)
         self.apply_result(result, elapsed_s=elapsed_s)
+        self.analysis_finished.emit()
 
     def _on_solve_failed(self, err: str) -> None:
         self.btn_run.setEnabled(True)
@@ -813,6 +816,7 @@ class AristoStudioTab(QWidget):
         self.progress.setRange(0, 100)
         self.progress.setValue(0)
         self._log(f"ERROR (Aristo FEA): {err}")
+        self.analysis_finished.emit()
         if self.isVisible():
             QMessageBox.critical(self, "Aristo FEA Failed", err)
 
