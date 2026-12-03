@@ -22,6 +22,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 import zipfile
 
@@ -36,7 +37,7 @@ VC_REDIST_URL = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
 
 def _export_git_archive(ref: str, dest_dir: Path) -> None:
     if dest_dir.exists():
-        shutil.rmtree(dest_dir)
+        shutil.rmtree(dest_dir, ignore_errors=True)
     dest_dir.mkdir(parents=True, exist_ok=True)
     archive_zip = dest_dir.parent / f"_{dest_dir.name}_src.zip"
     subprocess.check_call(
@@ -76,6 +77,8 @@ def _patch_no_ai_launcher(app_dir: Path) -> None:
 
 
 def _write_install_bat(kit_dir: Path, py_ver: str, py_mm: str, py_installer_name: str) -> None:
+    py_maj, py_min = py_mm.split(".")
+    py_tag = f"Python{py_maj}{py_min}"
     bat_content = f"""@echo off
 setlocal EnableDelayedExpansion
 set "KIT_DIR=%~dp0"
@@ -115,38 +118,26 @@ if not exist "%DEST_ROOT%" mkdir "%DEST_ROOT%"
 echo.
 echo [Step 1/4] Checking Microsoft VC++ 2015-2022 Redistributable (x64)...
 if exist "%KIT_DIR%\\installers\\vc_redist.x64.exe" (
-    "%KIT_DIR%\\installers\\vc_redist.x64.exe" /install /passive /norestart
+    start /wait "" "%KIT_DIR%\\installers\\vc_redist.x64.exe" /install /passive /norestart
 )
 
 echo.
 echo [Step 2/4] Locating Python {py_mm} (required for bundled offline wheels)...
-set "SYS_PY="
-where py >nul 2>&1
-if %errorlevel%==0 (
-    py -{py_mm} -c "import sys; assert sys.version_info[:2]==({py_mm.replace('.', ',')})" >nul 2>&1
-    if !errorlevel!==0 set "SYS_PY=py -{py_mm}"
-)
+call :find_python
 if not defined SYS_PY (
-    where python >nul 2>&1
-    if !errorlevel!==0 (
-        python -c "import sys; assert sys.version_info[:2]==({py_mm.replace('.', ',')})" >nul 2>&1
-        if !errorlevel!==0 set "SYS_PY=python"
-    )
-)
-if not defined SYS_PY (
-    echo Python {py_mm} not detected. Installing Python {py_ver} (x64) offline...
+    echo Python {py_mm} not detected. Installing Python {py_ver} x64 offline...
     if not exist "%KIT_DIR%\\installers\\{py_installer_name}" (
         echo ERROR: Missing "%KIT_DIR%\\installers\\{py_installer_name}".
         pause
         exit /b 1
     )
-    "%KIT_DIR%\\installers\\{py_installer_name}" /passive PrependPath=1 Include_launcher=1
-    py -{py_mm} -c "import sys" >nul 2>&1
-    if !errorlevel!==0 (
-        set "SYS_PY=py -{py_mm}"
-    ) else (
-        set "SYS_PY=python"
-    )
+    start /wait "" "%KIT_DIR%\\installers\\{py_installer_name}" /passive PrependPath=1 Include_launcher=1
+    call :find_python
+)
+if not defined SYS_PY (
+    echo ERROR: Python {py_mm} could not be found after installation.
+    pause
+    exit /b 1
 )
 echo Using Python: %SYS_PY%
 
@@ -167,6 +158,47 @@ echo   Double-click launch_implicit_studio.bat inside the folder(s)
 echo   (or create a Desktop shortcut to it).
 echo ============================================================
 pause
+exit /b 0
+
+:find_python
+set "SYS_PY="
+if exist "C:\\Windows\\py.exe" (
+    "C:\\Windows\\py.exe" -{py_mm} -c "import sys; assert sys.version_info.major=={py_maj} and sys.version_info.minor=={py_min}" >nul 2>&1
+    if !errorlevel!==0 (
+        set "SYS_PY="C:\\Windows\\py.exe" -{py_mm}"
+        exit /b 0
+    )
+)
+where py >nul 2>&1
+if !errorlevel!==0 (
+    py -{py_mm} -c "import sys; assert sys.version_info.major=={py_maj} and sys.version_info.minor=={py_min}" >nul 2>&1
+    if !errorlevel!==0 (
+        set "SYS_PY=py -{py_mm}"
+        exit /b 0
+    )
+)
+if exist "%LocalAppData%\\Programs\\Python\\{py_tag}\\python.exe" (
+    "%LocalAppData%\\Programs\\Python\\{py_tag}\\python.exe" -c "import sys; assert sys.version_info.major=={py_maj} and sys.version_info.minor=={py_min}" >nul 2>&1
+    if !errorlevel!==0 (
+        set "SYS_PY="%LocalAppData%\\Programs\\Python\\{py_tag}\\python.exe""
+        exit /b 0
+    )
+)
+if exist "C:\\Program Files\\{py_tag}\\python.exe" (
+    "C:\\Program Files\\{py_tag}\\python.exe" -c "import sys; assert sys.version_info.major=={py_maj} and sys.version_info.minor=={py_min}" >nul 2>&1
+    if !errorlevel!==0 (
+        set "SYS_PY="C:\\Program Files\\{py_tag}\\python.exe""
+        exit /b 0
+    )
+)
+where python >nul 2>&1
+if !errorlevel!==0 (
+    python -c "import sys; assert sys.version_info.major=={py_maj} and sys.version_info.minor=={py_min}" >nul 2>&1
+    if !errorlevel!==0 (
+        set "SYS_PY=python"
+        exit /b 0
+    )
+)
 exit /b 0
 
 :install_app
